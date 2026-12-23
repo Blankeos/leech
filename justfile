@@ -1,0 +1,37 @@
+# Blood installs itself in ~/.blood/bin, which is not always on the PATH.
+export PATH := env('PATH') + ":" + home_directory() + "/.blood/bin"
+
+default:
+    just --list
+
+[doc('Run the app from source')]
+run:
+    blood run
+
+[doc('Build build/leech')]
+build:
+    blood build --release -o build/leech
+
+test:
+    blood test
+
+[doc('Types only')]
+check:
+    blood check
+
+[doc('Render the stills into docs/shots, without opening a window')]
+shots: build
+    mkdir -p docs/shots
+    ./build/leech --shots docs/shots
+
+[doc('Build dist/Leech.app')]
+bundle:
+    scripts/bundle.sh
+
+[doc('Redraw the app icon')]
+icon:
+    scripts/icon.sh
+
+[doc('Bump the version, update the changelog, commit and tag: just tag [patch|minor|major]')]
+tag level="patch":
+    scripts/tag.sh {{ level }}
