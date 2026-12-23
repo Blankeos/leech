@@ -1,0 +1,213 @@
+/// The main screen: the link bar, the queue and the pool at the bottom.
+namespace leech
+
+pub const TOP: f32 = 40.0
+pub const SIDE: f32 = 20.0
+pub const ROW: f32 = 60.0
+pub const VEIN: f32 = 8.0
+pub const FOOT: f32 = 64.0
+pub const PRESET_W: f32 = 176.0
+
+priv fn bar(mut v: ui.View<Msg>, a: App) {
+    v.row("bar", ui.Box { gap: 10.0, align: .Start, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
+        let fs = ui.Style { radius: 12.0, pad: ui.Insets.xy(14.0, 11.0), font: face(15.0, ui.FACE_REGULAR), ..input_style() }
+        v.field("url", "Paste a link", a.url, ui.FieldSpec { h: .Fixed { pt: 44.0 }, style: v.style(fs) }) { move s => Msg.Typed(s) }
+        v.col("preset", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let label = if a.tweaked { "${a.draft.name} (tweaked)" } else { a.draft.name.clone() }
+            trigger(mut v, "pick", label, PRESET_W, a.menu == "preset", Msg.Menu("preset"))
+        }
+        v.row("tools", ui.Box { w: .Hug, gap: 4.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            round(mut v, "tweak", "Options", "slider.horizontal.3", 32.0, .Ghost, Msg.Tweak(0))
+            round(mut v, "settings", "Settings", "gearshape.fill", 32.0, .Quiet, Msg.Show(.Settings))
+        }
+    }
+}
+
+/// The one line under a title.
+priv fn about(j: Job) -> str {
+    let parts: Vec<str> = []
+    if j.uploader.len() > 0 { parts.push(j.uploader.clone()) }
+    if j.duration_s > 0 { parts.push(clock(j.duration_s)) }
+    parts.push(j.recipe.name.clone())
+    std.text.join(parts, " · ")
+}
+
+/// The two lines on the right of a row: what is happening, and the detail.
+priv fn status(j: Job) -> (str, str) {
+    let p = j.progress
+    match j.stage {
+        .Looking => ("Looking", "")
+        .Ready => ("", "")
+        .Queued => ("Queued", if p.fraction > 0.0 { percent(p.fraction) } else { "" })
+        .Downloading => {
+            let rate = if p.speed > 0 { speed(p.speed) } else { "" }
+            let left = eta(p.eta_s)
+            let detail = if rate.len() > 0 && left.len() > 0 { "${rate} · ${left}" } else if rate.len() > 0 { rate } else { j.doing.clone() }
+            (percent(p.fraction), detail)
+        }
+        .Converting => (percent(p.fraction), "Converting")
+        .Paused => ("Paused", percent(p.fraction))
+        .Done => ("Done", if p.total_bytes > 0 { size(p.total_bytes) } else { "" })
+        .Failed => (if j.fault is .Some(f) { f.title.clone() } else { "Failed" }, "")
+        .Cancelled => ("Cancelled", "")
+    }
+}
+
+priv fn thumb(mut v: ui.View<Msg>, a: App, j: Job) {
+    let st = ui.Style { bg: .Some(tint(BONE, 0.03)), radius: 8.0, clip_children: true }
+    v.stack("thumb", ui.Box { w: .Fixed { pt: 80.0 }, h: .Fixed { pt: 45.0 }, style: v.style(st) }) { mut v =>
+        if a.thumbs.get_view(j.id) is .Some(image) {
+            v.image("picture", ui.Size { w: 80.0, h: 45.0 }, image)
+            v.decorative()
+        } else {
+            v.col("blank", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                glyph(mut v, "symbol", if j.recipe.kind is .Audio { "waveform" } else { "play.fill" }, 16.0, faint())
+            }
+        }
+    }
+}
+
+priv fn actions(mut v: ui.View<Msg>, j: Job) {
+    let id = j.id
+    v.row("actions", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+        match j.stage {
+            .Ready => {
+                press(mut v, "go", "Download", .Bone, 30.0, Msg.Go(id))
+                round(mut v, "tweak", "Options for this download", "slider.horizontal.3", 30.0, .Quiet, Msg.Tweak(id))
+            }
+            .Looking => round(mut v, "tweak", "Options for this download", "slider.horizontal.3", 30.0, .Quiet, Msg.Tweak(id))
+            .Queued | .Downloading | .Converting => round(mut v, "pause", "Pause", "pause.fill", 30.0, .Quiet, Msg.Pause(id))
+            .Paused => round(mut v, "resume", "Resume", "play.fill", 30.0, .Quiet, Msg.Resume(id))
+            .Done => round(mut v, "reveal", "Show in Finder", "magnifyingglass", 30.0, .Quiet, Msg.Reveal(id))
+            .Failed | .Cancelled => round(mut v, "retry", "Try again", "arrow.clockwise", 30.0, .Quiet, Msg.Retry(id))
+        }
+        if j.stage is .Done | .Failed | .Cancelled {
+            round(mut v, "remove", "Remove from the list", "xmark", 30.0, .Quiet, Msg.Remove(id))
+        } else {
+            round(mut v, "cancel", "Cancel", "xmark", 30.0, .Quiet, Msg.Cancel(id))
+        }
+    }
+}
+
+priv fn job_row(mut v: ui.View<Msg>, a: App, j: Job, text_w: f32) {
+    let on = a.selected == j.id
+    let (what, detail) = status(j)
+    let bad = j.stage is .Failed
+    v.col("job", ui.Box { gap: 6.0 }) { mut v =>
+        let plate = ui.Style { radius: 12.0, pad: ui.Insets.xy(8.0, 0.0), bg: .Some(tint(BONE, if on { 0.022 } else { 0.0 })), hover_bg: .Some(tint(BONE, if on { 0.028 } else { 0.012 })) }
+        v.row("top", ui.Box { h: .Fixed { pt: ROW }, gap: 12.0, align: .Center, style: v.style(plate) }) { mut v =>
+            v.on_click(Msg.Select(j.id))
+            thumb(mut v, a, j)
+            v.col("text", ui.Box { gap: 3.0 }) { mut v =>
+                let title = if j.title.len() > 0 { j.title.clone() } else { j.url.clone() }
+                let f = face(14.0, ui.FACE_SEMIBOLD)
+                let shown = fit(mut v, title, f, text_w)
+                v.text_box("title", shown, .Fill, .Hug, v.style(ui.Style { font: f, color: .Some(ink()) }))
+                let line = if bad { if j.fault is .Some(fault) { fault.hint.clone() } else { about(j) } } else { about(j) }
+                let g = face(12.0, ui.FACE_REGULAR)
+                let shown2 = fit(mut v, line, g, text_w)
+                v.text_box("about", shown2, .Fill, .Hug, v.style(ui.Style { font: g, color: .Some(if bad { tint(AMBER, 0.9) } else { dim() }) }))
+            }
+            v.col("state", ui.Box { w: .Fixed { pt: 132.0 }, gap: 3.0, align: .End }) { mut v =>
+                let right = ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Right)
+                if bad {
+                    v.row("bad", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                        glyph(mut v, "sign", "exclamationmark.triangle.fill", 13.0, tint(AMBER, 1.0))
+                        words(mut v, "what", what, 13.0, ui.FACE_SEMIBOLD, tint(AMBER, 1.0))
+                    }
+                } else if what.len() > 0 {
+                    v.text_box("what", what, .Fill, .Hug, v.style(ui.Style { font: right, color: .Some(ink()) }))
+                }
+                if detail.len() > 0 {
+                    v.text_box("detail", detail, .Fill, .Hug, v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right), color: .Some(dim()) }))
+                }
+            }
+            actions(mut v, j)
+        }
+        v.row("under", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.rect("vein", ui.Box { h: .Fixed { pt: VEIN } })
+        }
+    }
+}
+
+priv fn empty(mut v: ui.View<Msg>) {
+    v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+        v.spacer("drop", .Fixed { pt: 96.0 }, .Fixed { pt: 120.0 })
+        words(mut v, "title", "Paste a link", 22.0, ui.FACE_SEMIBOLD, ink())
+        words(mut v, "hint", "⌘V works anywhere in this window. Several links at once is fine.", 13.0, ui.FACE_REGULAR, dim())
+    }
+}
+
+priv fn foot(mut v: ui.View<Msg>, a: App) {
+    let t = a.q.tally()
+    v.row("foot", ui.Box { h: .Fixed { pt: FOOT }, align: .Center, gap: 8.0, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
+        v.col("tally", ui.Box { gap: 2.0 }) { mut v =>
+            let parts: Vec<str> = []
+            if t.active > 0 { parts.push("${t.active} downloading") }
+            if t.queued > 0 { parts.push("${t.queued} queued") }
+            if t.paused > 0 { parts.push("${t.paused} paused") }
+            if t.ready > 0 { parts.push("${t.ready} ready") }
+            if t.failed > 0 { parts.push("${t.failed} failed") }
+            if parts.is_empty() && t.done > 0 { parts.push("All done") }
+            if parts.is_empty() { parts.push("Nothing in the queue") }
+            words_fill(mut v, "what", std.text.join(parts, " · "), 13.0, ui.FACE_SEMIBOLD, ink())
+            let rate = if t.speed > 0 { speed(t.speed) } else { "" }
+            let left = eta(t.left_s)
+            let detail = if rate.len() > 0 && left.len() > 0 { "${rate} · ${left} left" } else if rate.len() > 0 { rate } else { a.folder_name() }
+            words_fill(mut v, "detail", detail, 12.0, ui.FACE_REGULAR, tint(BONE, 0.7))
+        }
+        if t.done > 0 { press(mut v, "clear", "Clear done", .Quiet, 32.0, Msg.ClearDone) }
+        if t.failed > 0 { press(mut v, "retry", "Retry failed", .Ghost, 32.0, Msg.RetryFailed) }
+        if t.active + t.queued > 0 { press(mut v, "pause", "Pause all", .Ghost, 32.0, Msg.PauseAll) }
+        else if t.paused > 0 { press(mut v, "resume", "Resume all", .Ghost, 32.0, Msg.ResumeAll) }
+        if t.ready > 0 { press(mut v, "go", if t.ready == 1 { "Download" } else { "Download all" }, .Bone, 36.0, Msg.GoAll) }
+    }
+}
+
+/// The folder downloads go to, as a few words.
+pub fn App.folder_name(a: App) -> str {
+    let f = a.settings.folder
+    if f.is_empty() { return "" }
+    let at = f.rfind("/") ?? 0
+    let name: view str = f[at + 1..f.len()]
+    "Saving to ${name}"
+}
+
+impl ui.App<Msg> for App {
+    fn draw(a: App, mut v: ui.View<Msg>) {
+        v.key(.Escape, ui.Mods {}, Msg.Back)
+        v.key(.Char { ch: 118 }, ui.Mods { cmd: true }, Msg.Paste)
+        v.key(.Char { ch: 44 }, ui.Mods { cmd: true }, Msg.Show(.Settings))
+        v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(tint(NIGHT, 1.0)), clip_children: true }) }) { mut v =>
+            v.image("liquid", ui.Size { w: a.w, h: a.h }, a.image)
+            v.decorative()
+            v.col("face", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: TOP, right: 0.0, bottom: 0.0 }, gap: 14.0 }) { mut v =>
+                bar(mut v, a)
+                if a.q.jobs.is_empty() {
+                    empty(mut v)
+                } else {
+                    let text_w = a.w - 2.0 * SIDE - 16.0 - 80.0 - 132.0 - 3.0 * 12.0 - 140.0
+                    v.scroll("list", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets.xy(SIDE - 8.0, 0.0) }) { mut v =>
+                        for i in 0..a.q.jobs.len() {
+                            v.col_at("row", a.q.jobs[i].id, ui.Box {}) { mut v => job_row(mut v, a, a.q.jobs[i], text_w) }
+                        }
+                    }
+                }
+                foot(mut v, a)
+            }
+            if a.menu == "preset" {
+                let x = a.w - SIDE - 32.0 - 4.0 - 32.0 - 10.0 - PRESET_W - 64.0
+                popup(mut v, "presets", x, TOP + 6.0 + 32.0 + 6.0, PRESET_W + 64.0, Msg.Menu("preset")) { mut v =>
+                    for i in 0..a.presets.len() {
+                        menu_item(mut v, i, a.presets[i].name, blurb(a.presets[i]), i == a.settings.preset && !a.tweaked, Msg.Preset(i))
+                    }
+                }
+            }
+        }
+    }
+
+    fn on(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        a.press(msg)
+        let _ = cmds
+    }
+}
