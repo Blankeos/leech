@@ -99,4 +99,6 @@ pub struct Settings {
     /// Index into the presets.
     preset: u64 = 0
     onboarded: bool = false
+    /// When yt-dlp was last checked for an update, in seconds since 1970.
+    checked: u64 = 0
 }

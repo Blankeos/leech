@@ -1,0 +1,113 @@
+/// The first screen: what is needed, where files go, one button to begin.
+namespace leech
+
+pub const WELCOME_W: f32 = 460.0
+
+priv fn need_row(mut v: ui.View<Msg>, key: str, name: str, state: str, good: bool, warn: bool) {
+    v.row(key, ui.Box { min_h: 40.0, align: .Center, gap: 12.0 }) { mut v =>
+        let symbol = if good { "checkmark.circle.fill" } else if warn { "exclamationmark.circle.fill" } else { "arrow.down.circle" }
+        glyph(mut v, "mark", symbol, 16.0, if good { tint(BONE, 0.6) } else if warn { tint(AMBER, 1.0) } else { tint(EMBER, 1.0) })
+        v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+            words_fill(mut v, "name", name, 13.0, ui.FACE_SEMIBOLD, ink())
+            words_fill(mut v, "state", state, 11.5, ui.FACE_REGULAR, if warn { tint(AMBER, 0.9) } else { dim() })
+        }
+    }
+}
+
+/// A thin bar for the fetch of yt-dlp.
+priv fn meter(mut v: ui.View<Msg>, fraction: f64) {
+    let width = WELCOME_W - 36.0
+    v.stack("meter", ui.Box { h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(tint(BONE, 0.05)), radius: 2.0, clip_children: true }) }) { mut v =>
+        v.decorative()
+        v.row("fill", ui.Box { h: .Fill }) { mut v =>
+            v.rect("done", ui.Box { w: .Fixed { pt: (width * fraction.to_f32()).max(4.0) }, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.srgb(204, 28, 48, 1.0)), radius: 2.0, animate: true }) })
+        }
+    }
+}
+
+priv fn ffmpeg_help(mut v: ui.View<Msg>) {
+    v.row("help", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 28.0, top: 0.0, right: 0.0, bottom: 4.0 } }) { mut v =>
+        press(mut v, "copy", "Copy “brew install ffmpeg”", .Ghost, 28.0, Msg.CopyBrew)
+        press(mut v, "again", "Look again", .Quiet, 28.0, Msg.Recheck)
+    }
+}
+
+priv fn where_row(mut v: ui.View<Msg>, a: App) {
+    v.col("where", ui.Box { gap: 6.0 }) { mut v =>
+        words(mut v, "name", "Save downloads to", 12.0, ui.FACE_MEDIUM, dim())
+        let on: u64 = if a.settings.folder == a.downloads { 0 } else if a.settings.folder == a.movies { 1 } else { 2 }
+        choices(mut v, "pick", ["Downloads", "Movies › Leech", "Other…"], on) { i => Msg.Home(i) }
+        if on == 2 {
+            let f = face(11.5, ui.FACE_REGULAR)
+            let shown = fit(mut v, a.settings.folder, f, WELCOME_W - 40.0)
+            words(mut v, "path", shown, 11.5, ui.FACE_REGULAR, faint())
+        }
+    }
+}
+
+priv fn start_row(mut v: ui.View<Msg>, a: App) {
+    let have = a.tools.ytdlp.len() > 0
+    let busy = a.setup.busy()
+    v.row("start", ui.Box { gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+        if busy {
+            words(mut v, "wait", "Getting yt-dlp…", 13.0, ui.FACE_MEDIUM, dim())
+        } else if have {
+            press(mut v, "go", "Start", .Bone, 40.0, Msg.Begin)
+        } else {
+            press(mut v, "go", if a.setup.phase is .Failed { "Try again" } else { "Get yt-dlp and start" }, .Bone, 40.0, Msg.GetTool)
+            if a.setup.phase is .Failed { press(mut v, "skip", "Start without it", .Quiet, 40.0, Msg.Begin) }
+        }
+    }
+}
+
+priv fn needs_card(mut v: ui.View<Msg>, a: App) {
+    let have = a.tools.ytdlp.len() > 0
+    let busy = a.setup.busy()
+    let failed = a.setup.phase is .Failed
+    v.col("card", ui.Box { gap: 10.0, style: v.style(ui.Style { pad: ui.Insets.all(18.0), ..card() }) }) { mut v =>
+        let state = if busy || failed { a.setup.line() } else if have {
+            if a.ytdlp_version.len() > 0 { "Ready · ${a.ytdlp_version}" } else { "Ready" }
+        } else { "Does the downloading. 35 MB from its official release, checked before use." }
+        need_row(mut v, "ytdlp", "yt-dlp", state, have && !busy, failed)
+        if busy { meter(mut v, a.setup.fraction()) }
+        let ff = a.tools.ffmpeg_dir.len() > 0
+        need_row(mut v, "ffmpeg", "ffmpeg", if ff { "Ready" } else { "Joins, converts and trims. Leech works without it, with fewer formats." }, ff, false)
+        if !ff { ffmpeg_help(mut v) }
+        hairline(mut v, "rule")
+        where_row(mut v, a)
+        switch_row(mut v, "auto", "Keep yt-dlp up to date", "Sites change often. Checked once a day.", a.settings.auto_update, Msg.Pref(.AutoUpdate))
+    }
+}
+
+pub fn welcome(mut v: ui.View<Msg>, a: App) {
+    let side = ((a.w - WELCOME_W) * 0.5).max(16.0)
+    v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 18.0, pad: ui.Insets { left: side, top: 0.0, right: side, bottom: 24.0 } }) { mut v =>
+        v.spacer("drop", .Fixed { pt: 70.0 }, .Fixed { pt: 92.0 })
+        v.col("title", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            words(mut v, "name", "Leech", 26.0, ui.FACE_BOLD, ink())
+            words(mut v, "what", "Video and sound from almost anywhere, ready for the edit.", 13.0, ui.FACE_REGULAR, dim())
+        }
+        needs_card(mut v, a)
+        start_row(mut v, a)
+    }
+}
+
+/// The first-download walkthrough, shown in the empty window until a link lands.
+pub fn first_steps(mut v: ui.View<Msg>) {
+    v.col("steps", ui.Box { w: .Hug, gap: 8.0, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let all: Vec<(str, str)> = [
+            ("1", "Copy a link in your browser, then press ⌘V here."),
+            ("2", "Pick a preset. Edit-ready gives H.264 MP4 that any editor opens."),
+            ("3", "Press Download. Add as many as you like: three run at once."),
+        ]
+        for i in 0..all.len() {
+            v.row_ix(i, ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                chip(mut v, "n", all[i].0, ink(), tint(BONE, 0.06))
+                words(mut v, "what", all[i].1, 13.0, ui.FACE_REGULAR, dim())
+            }
+        }
+    }
+    v.row("try", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        press(mut v, "sample", "Try it with a sample clip", .Ghost, 32.0, Msg.Sample)
+    }
+}

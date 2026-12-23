@@ -33,6 +33,8 @@ pub struct Room {
     /// The middle of the big drop of the empty window. Zero when there is none.
     hero_x: f32 = 0.0
     hero_y: f32 = 0.0
+    /// How tall the room left for it is.
+    hero_h: f32 = 0.0
     /// Where a new link's drop falls from: under the link bar.
     tap_x: f32 = 0.0
     tap_y: f32 = 0.0
@@ -187,7 +189,9 @@ pub fn Sim.look(s: Sim, veins: [Vein], calm: bool) -> Look {
     let room = s.room
     l.view = four(room.w, room.h, s.clock, if calm { 1.0 } else { 0.0 })
     l.pool = four(s.level, FOOT, room.top, room.bottom)
-    l.hero = four(room.hero_x, room.hero_y, 150.0 * s.hero, s.hero)
+    // The drop is 1.3 sizes tall and hangs a little below its middle.
+    let big = room.hero_h / 1.3
+    l.hero = four(room.hero_x, room.hero_y - big * 0.12, big * s.hero, s.hero)
     for i in 0..std.num.min<u64>(veins.len(), VEINS) {
         let x = veins[i]
         l.veins_a[i] = four(x.x, x.y, x.w, x.h)

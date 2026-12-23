@@ -41,6 +41,7 @@ pub enum Todo {
     /// Read the clipboard and add its links.
     Paste
     ImportPresets
+    Recheck
     ExportPresets(str)
     GetTool
     /// Tell the person, outside the window: a title and a line.
@@ -62,6 +63,8 @@ pub enum Msg {
     ListTick(u64), ListAll(bool), ListAdd
     PastReveal(u64), PastAgain(u64), PastClear
     GetTool, GetFfmpeg, Welcome
+    /// The welcome screen: begin, pick a home for downloads, copy the brew line, look for helpers again.
+    Begin, Home(u64), CopyBrew, Recheck, Sample
     Next, Prev, Toggle, Drop, Shift(bool), ToggleAll, TweakSelected
     TakeClip
     DropClip
@@ -122,6 +125,11 @@ pub struct App {
     /// The preset being renamed in Settings, and the name as typed.
     editing: u64 = 9999
     name_text: str = ""
+    /// The Downloads folder and Movies/Leech, for the welcome's choices.
+    downloads: str = ""
+    movies: str = ""
+    /// Show the first-download steps in the empty window.
+    first: bool = false
     ytdlp_version: str = ""
     tool_note: str = ""
     setup: Setup = Setup {}
@@ -222,6 +230,7 @@ pub fn App.take_links(mut a: App, text: str) -> u64 {
         a.selected = id
         fresh += 1
     }
+    if fresh > 0 { a.first = false }
     if fresh > 0 { a.todo.push(.SaveQueue); a.todo.push(.Cue(CUE_DROP)) }
     fresh
 }
@@ -417,6 +426,20 @@ pub fn App.press(mut a: App, msg: Msg) {
         .PastClear => { a.history = []; a.todo.push(.SaveHistory) }
         .GetTool => a.todo.push(.GetTool)
         .GetFfmpeg => a.todo.push(.Open("https://formulae.brew.sh/formula/ffmpeg"))
+        .Begin => {
+            a.screen = .Main
+            if !a.settings.onboarded { a.first = true }
+            a.settings.onboarded = true
+            a.todo.push(.SaveSettings)
+        }
+        .Home(i) => {
+            if i == 0 { a.settings.folder = a.downloads.clone(); a.todo.push(.SaveSettings) }
+            else if i == 1 { a.settings.folder = a.movies.clone(); a.todo.push(.SaveSettings) }
+            else { a.todo.push(.PickFolder(.Downloads)) }
+        }
+        .CopyBrew => { a.todo.push(.Copy("brew install ffmpeg")); say(mut a, "Copied. Paste it into Terminal.") }
+        .Recheck => a.todo.push(.Recheck)
+        .Sample => { let _ = a.take_links(SAMPLE) }
         .Welcome => { a.sheet = .None; a.screen = .Welcome; a.setup.step = 0 }
         .Next | .Prev => {
             if a.q.jobs.is_empty() { return }
@@ -560,6 +583,9 @@ pub fn App.broke(mut a: App, id: u64, fault: Fault) {
     a.todo.push(.Cue(CUE_FAIL))
     a.todo.push(.SaveQueue)
 }
+
+/// A short clip anyone may copy, for the first try.
+pub const SAMPLE: str = "https://commons.wikimedia.org/wiki/File:Big_Buck_Bunny_Trailer_400p.ogv"
 
 pub const CUE_DROP: u64 = 0
 pub const CUE_DONE: u64 = 1

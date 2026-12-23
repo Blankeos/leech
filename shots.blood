@@ -99,5 +99,19 @@ pub fn shots(dir: str) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu } {
     b.image = ui.ImageId.external(SLOT)
     let sim2 = Sim.new()
     if !snap(mut sh, liquid, mut scene, b, mut sim2, "${dir}/empty.png") { return 5 }
+    b.first = true
+    if !snap(mut sh, liquid, mut scene, b, mut sim2, "${dir}/first.png") { return 5 }
+    b.first = false
+    b.screen = .Welcome
+    b.downloads = "/Users/you/Downloads"
+    b.movies = "/Users/you/Movies/Leech"
+    b.settings.folder = b.movies.clone()
+    b.tools = Tools { ytdlp: "", ffmpeg_dir: "/opt/homebrew/bin" }
+    if !snap(mut sh, liquid, mut scene, b, mut sim2, "${dir}/welcome.png") { return 5 }
+    b.setup = Setup { phase: .Fetching, done_bytes: 14200000, total_bytes: 35400000 }
+    if !snap(mut sh, liquid, mut scene, b, mut sim2, "${dir}/welcome-getting.png") { return 5 }
+    b.setup = Setup { phase: .Failed, trouble: fetch_trouble(1) }
+    b.tools = Tools { ytdlp: "", ffmpeg_dir: "" }
+    if !snap(mut sh, liquid, mut scene, b, mut sim2, "${dir}/welcome-offline.png") { return 5 }
     0
 }

@@ -130,11 +130,13 @@ priv fn job_row(mut v: ui.View<Msg>, a: App, j: Job, text_w: f32) {
     }
 }
 
-priv fn empty(mut v: ui.View<Msg>) {
+priv fn empty(mut v: ui.View<Msg>, first: bool) {
     v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
-        v.spacer("drop", .Fixed { pt: 96.0 }, .Fixed { pt: 120.0 })
+        v.spacer("drop", .Fixed { pt: 96.0 }, .Fixed { pt: 132.0 })
         words(mut v, "title", "Paste a link", 22.0, ui.FACE_SEMIBOLD, ink())
-        words(mut v, "hint", "⌘V works anywhere in this window. Several links at once is fine.", 13.0, ui.FACE_REGULAR, dim())
+        if first { first_steps(mut v) } else {
+            words(mut v, "hint", "⌘V works anywhere in this window. Several links at once is fine.", 13.0, ui.FACE_REGULAR, dim())
+        }
     }
 }
 
@@ -195,10 +197,13 @@ impl ui.App<Msg> for App {
             v.image("liquid", ui.Size { w: a.w, h: a.h }, a.image)
             v.decorative()
             v.col("face", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: TOP, right: 0.0, bottom: 0.0 }, gap: 14.0 }) { mut v =>
+                if a.screen is .Welcome {
+                    welcome(mut v, a)
+                } else {
                 bar(mut v, a)
                 if a.clip.len() > 0 { clip_offer(mut v, a) }
                 if a.q.jobs.is_empty() {
-                    empty(mut v)
+                    empty(mut v, a.first)
                 } else {
                     let text_w = a.w - 2.0 * SIDE - 16.0 - 80.0 - 132.0 - 3.0 * 12.0 - 140.0
                     v.scroll("list", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets.xy(SIDE - 8.0, 0.0) }) { mut v =>
@@ -208,6 +213,7 @@ impl ui.App<Msg> for App {
                     }
                 }
                 foot(mut v, a)
+                }
             }
             if a.drawer { drawer(mut v, a) }
             if a.toast.len() > 0 { toast(mut v, a) }

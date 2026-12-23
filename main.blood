@@ -32,6 +32,7 @@ pub fn room_of(scene: ui.Scene<Msg>, a: App) -> Room {
     if scene.rect_of(face.child("empty").child("drop")) is .Some(r) {
         room.hero_x = r.x + r.w * 0.5
         room.hero_y = r.y + r.h * 0.5
+        room.hero_h = r.h
     }
     if scene.rect_of(face.child("bar").child("url")) is .Some(r) {
         room.tap_x = r.x + 36.0
@@ -98,6 +99,7 @@ priv fn serve(mut app: App, sh: ui.Window, mut dirty: Dirty) -> bool needs { ui.
             .Stop(_) | .Look(_) => app.todo.push(t.clone())
             .PickFolder(_) => {}
             .ImportPresets => {}
+            .Recheck => {}
             .ExportPresets(_) => {}
             .GetTool => {}
             .Cue(_) => {}
