@@ -1,0 +1,299 @@
+namespace leech
+
+/// Captured from yt-dlp 2026.12.12 fetching a 19 second clip as separate picture and sound files.
+priv const REAL_TICKS: str = "LEECH|downloading|1024|223779|NA|384646.9009493104|0|NA|NA
+LEECH|downloading|3072|223779|NA|973400.4599229433|0|NA|NA
+LEECH|downloading|7168|223779|NA|2171996.1762751047|0|NA|NA
+LEECH|downloading|15360|223779|NA|4491390.786391523|0|NA|NA
+LEECH|downloading|31744|223779|NA|1709955.6428644815|0|NA|NA
+LEECH|downloading|64512|223779|NA|1801604.2322924295|0|NA|NA
+LEECH|downloading|130048|223779|NA|2490427.245503897|0|NA|NA
+LEECH|downloading|223779|223779|NA|3502659.4872353687|0|NA|NA
+LEECH|finished|223779|223779|NA|1449429.8698597664|NA|NA|NA
+LEECH|downloading|1024|252182|NA|454061.45427635056|0|NA|NA
+LEECH|downloading|3072|252182|NA|1239171.1759953836|0|NA|NA
+LEECH|downloading|7168|252182|NA|2753688.502656164|0|NA|NA
+LEECH|downloading|15360|252182|NA|5657724.549047159|0|NA|NA
+LEECH|downloading|31744|252182|NA|10620083.447076652|0|NA|NA
+LEECH|downloading|64512|252182|NA|12231948.810994077|0|NA|NA
+LEECH|downloading|130048|252182|NA|11466006.19255024|0|NA|NA
+LEECH|downloading|252182|252182|NA|10847379.461880833|0|NA|NA
+LEECH|finished|252182|252182|NA|1183368.5802279634|NA|NA|NA
+LEECHPP|started|Merger
+LEECHPP|finished|Merger
+LEECHPP|started|MoveFiles
+LEECHPP|finished|MoveFiles
+LEECHFILE|/tmp/dl/Me at the zoo [jNQXAC9IVRw].webm"
+
+/// Captured from a stream that comes in 64 pieces: no size, only a guess that keeps moving.
+priv const REAL_PIECES: str = "LEECH|downloading|1024|NA|17434368.0|843.4983765696599|NA|0|64
+LEECH|downloading|130048|NA|21563136.0|843.4983765696599|NA|0|64
+LEECH|downloading|272412|NA|34146048.0|182472.76196104498|NA|0|64
+LEECH|downloading|272412|NA|34868736.0|182472.76196104498|NA|1|64
+LEECH|downloading|580000|NA|30868736.0|182472.76196104498|37.5|32|64
+LEECH|finished|272412|272412|NA|629544.5944430884|NA|NA|NA"
+
+priv fn tick(status: str, done: u64, total: u64) -> Tick { Tick { status: status.clone(), done, total } }
+
+test "a progress line becomes a tick" {
+    let line = read_line("LEECH|downloading|7168|223779|NA|2171996.1762751047|12|NA|NA")
+    assert line == .Tick(Tick { status: "downloading", done: 7168, total: 223779, speed: 2171996, eta_s: 12 })
+}
+
+test "the guess stands in when the size is not known" {
+    let line = read_line("LEECH|downloading|272412|NA|34868736.0|182472.76|NA|1|64\r\n")
+    assert line == .Tick(Tick {
+        status: "downloading", done: 272412, total: 34868736, speed: 182472, fragment: 1, fragments: 64
+    })
+    assert read_line("LEECH|downloading|5|100|999.0|NA|NA|NA|NA") == .Tick(tick("downloading", 5, 100))
+}
+
+test "numbers in every shape are read without trapping" {
+    let rows: Vec<(str, u64)> = [
+        ("NA", 0), ("", 0), ("0", 0), ("42", 42), ("1234.5", 1234), ("1234.999", 1234), ("1.7e+07", 17000000),
+        ("1e-05", 0), ("-5", 0), ("-1.5", 0), ("nan", 0), ("inf", 0), ("-inf", 0), ("None", 0), ("abc", 0),
+        ("18446744073709551615", 18446744073709551615), ("18446744073709551616", 18446744073709551615),
+        ("99999999999999999999999999", 18446744073709551615), ("1e300", 18446744073709551615),
+        ("9999999999999999999999999999999999999999999999999999", 0), ("12abc", 0), ("1.2.3", 0), ("٣", 0),
+        (" 7 ", 7), ("0x10", 0), ("+5", 5),
+    ]
+    for row in rows {
+        let line = read_line("LEECH|downloading|${row.0}|NA|NA|NA|NA|NA|NA")
+        assert line == .Tick(tick("downloading", row.1, 0))
+    }
+}
+
+test "the other lines yt-dlp writes are told apart" {
+    assert read_line("LEECHPP|started|Merger") == .Post { status: "started", name: "Merger" }
+    assert read_line("LEECHFILE|/tmp/dl/Me at the zoo [jNQXAC9IVRw].webm")
+        == .File { path: "/tmp/dl/Me at the zoo [jNQXAC9IVRw].webm" }
+    assert read_line("LEECHFILE|/tmp/a|b.mp4") == .File { path: "/tmp/a|b.mp4" }
+    assert read_line("[download] Destination: /tmp/dl/Me at the zoo [jNQXAC9IVRw].f278.webm")
+        == .Dest { path: "/tmp/dl/Me at the zoo [jNQXAC9IVRw].f278.webm" }
+    assert read_line("[download] /tmp/dl/Me at the zoo [jNQXAC9IVRw].webm has already been downloaded")
+        == .Already { path: "/tmp/dl/Me at the zoo [jNQXAC9IVRw].webm" }
+    assert read_line("WARNING: [youtube] No supported JavaScript runtime could be found.")
+        == .Warning { text: "[youtube] No supported JavaScript runtime could be found." }
+    assert read_line("ERROR: [youtube] xxxxxxxxxxx: This video is unavailable")
+        == .Error { text: "[youtube] xxxxxxxxxxx: This video is unavailable" }
+    assert read_line("  ERROR: Unsupported URL: https://example.com/  ") == .Error { text: "Unsupported URL: https://example.com/" }
+    assert read_line("LEECHFILE|/tmp/日本語 ビデオ.mp4") == .File { path: "/tmp/日本語 ビデオ.mp4" }
+}
+
+test "lines that are cut short, empty or junk are just other lines" {
+    let rows: Vec<str> = [
+        "", " ", "\n", "LEECH", "LEECH|", "LEECH|downloading", "LEECH|downloading|10|20", "LEECH||||||||||||",
+        "LEECH|downloading|1|2|3|4|5|6|7|8", "LEECHPP|", "LEECHPP|started", "LEECHPP|a|b|c", "LEECHFILE|",
+        "LEECHFILE|   ", "[download] Destination:", "[download] has already been downloaded",
+        "[download]  has already been downloaded", "[download] 100% of 1.00MiB", "[youtube] Extracting URL",
+        "[Merger] Merging formats into \"x.webm\"", "error: lowercase", "WARNING", "ERROR", "é", "\u{0}\u{1}\u{2}",
+        "LEECHX|downloading|1|2|3|4|5|6|7", "\u{feff}LEECH|downloading|1|2|3|4|5|6|7", "日本語|日本語|日本語",
+    ]
+    for row in rows { assert read_line(row) == .Other }
+}
+
+test "a very long line is read without trouble" {
+    let long = std.text.repeat("9", 100000)
+    assert read_line("LEECH|downloading|${long}|NA|NA|NA|NA|NA|NA") == .Tick(tick("downloading", 0, 0))
+    assert read_line(long) == .Other
+    assert read_line("ERROR: ${long}") == .Error { text: long.clone() }
+    assert read_line(std.text.repeat("|", 5000)) == .Other
+    assert read_line("LEECH${std.text.repeat("|", 5000)}") == .Other
+}
+
+test "a real picture-then-sound download gives one steady figure" {
+    let m = Meter.new()
+    assert m.label() == "starting"
+    let last: f64 = 0.0
+    let labels: Vec<str> = []
+    let ticks: u64 = 0
+    let file = ""
+    for raw in REAL_TICKS.lines() {
+        match read_line(raw) {
+            .Tick(t) => {
+                let p = m.take(t)
+                assert p.fraction >= last
+                assert p.fraction < 1.0
+                assert p.done_bytes <= p.total_bytes
+                last = p.fraction
+                ticks += 1
+            }
+            .Post { status, name } => {
+                m.post(status, name)
+                let p = m.progress()
+                assert p.fraction >= last
+                assert p.fraction < 1.0
+                last = p.fraction
+            }
+            .File { path } => { file = path.clone() }
+            _ => {}
+        }
+        let label = m.label()
+        if labels.is_empty() || labels[labels.len() - 1] != label { labels.push(label) }
+    }
+    assert ticks == 18
+    assert labels == ["video", "audio", "merging", "finishing"]
+    assert last == ALMOST
+    assert file == "/tmp/dl/Me at the zoo [jNQXAC9IVRw].webm"
+    let end = m.progress()
+    assert end.done_bytes == 475961
+    assert end.total_bytes == 475961
+    assert end.speed == 0
+}
+
+test "the figure moves during both files of the real download" {
+    let m = Meter.new()
+    let seen: Vec<f64> = []
+    for raw in REAL_TICKS.lines() {
+        if read_line(raw) is .Tick(t) { seen.push(m.take(t).fraction) }
+    }
+    // The picture file ends near half way, because the sound file turned out about as big.
+    assert seen[0] > 0.0 && seen[0] < 0.01
+    assert seen[8] > 0.8 && seen[8] < 0.95
+    assert seen[17] > seen[8]
+    assert seen[17] == ALMOST
+}
+
+test "a stream in pieces is measured by its pieces" {
+    let m = Meter.planned(0, 1, false)
+    let last: f64 = 0.0
+    let at: u64 = 0
+    for raw in REAL_PIECES.lines() {
+        if read_line(raw) is .Tick(t) {
+            let p = m.take(t)
+            assert p.fraction >= last && p.fraction < 1.0
+            last = p.fraction
+            if at == 4 {
+                assert p.fraction == 0.5
+                assert p.eta_s == 37
+            }
+            at += 1
+        }
+    }
+    assert last == ALMOST
+    assert m.label() == "video"
+}
+
+test "the figure never goes back, whatever the ticks do" {
+    let m = Meter.new()
+    let last: f64 = 0.0
+    let rows: Vec<Tick> = [
+        tick("downloading", 50, 100), tick("downloading", 90, 100), tick("downloading", 10, 100000),
+        tick("downloading", 99999, 100000), tick("downloading", 5, 10), tick("finished", 10, 10),
+        tick("downloading", 0, 0), tick("downloading", 700, 0), tick("error", 0, 0), tick("", 18446744073709551615, 1),
+        tick("finished", 18446744073709551615, 18446744073709551615), tick("downloading", 1, 18446744073709551615),
+        tick("finished", 0, 0), tick("finished", 0, 0), tick("bogus", 3, 2),
+    ]
+    for t in rows {
+        let p = m.take(t)
+        assert p.fraction >= last
+        assert p.fraction <= ALMOST
+        last = p.fraction
+    }
+}
+
+test "one file alone fills the whole bar" {
+    let m = Meter.planned(0, 1, true)
+    assert m.take(tick("downloading", 50, 100)).fraction == 0.5
+    assert m.label() == "audio"
+    assert m.take(tick("downloading", 100, 100)).fraction == ALMOST
+    assert m.take(tick("finished", 100, 100)).fraction == ALMOST
+    m.post("started", "ExtractAudio")
+    assert m.label() == "extracting audio"
+}
+
+test "a file of unknown size shows bytes but no figure" {
+    let m = Meter.planned(0, 1, false)
+    let p = m.take(tick("downloading", 4096, 0))
+    assert p.fraction == 0.0
+    assert p.done_bytes == 4096
+    assert p.total_bytes == 4096
+}
+
+test "subtitles come first and do not move the figure" {
+    let m = Meter.planned(1, 2, false)
+    let p = m.take(tick("downloading", 900, 1000))
+    assert p.fraction == 0.0 && p.done_bytes == 0
+    assert m.label() == "subtitles"
+    assert m.take(tick("finished", 1000, 1000)).fraction == 0.0
+    let v = m.take(tick("downloading", 400, 800))
+    assert m.label() == "video"
+    assert v.fraction > 0.4 && v.fraction < 0.5
+    assert v.done_bytes == 400
+    let _ = m.take(tick("finished", 800, 800))
+    let _ = m.take(tick("downloading", 10, 100))
+    assert m.label() == "audio"
+}
+
+test "a small file after a big one barely holds the bar back" {
+    let m = Meter.new()
+    let v = m.take(tick("downloading", 80000000, 80000000))
+    assert v.fraction > 0.88 && v.fraction < 0.89
+    let _ = m.take(tick("finished", 80000000, 80000000))
+    let a = m.take(tick("downloading", 1000000, 4000000))
+    assert a.fraction > 0.96
+    assert a.done_bytes == 81000000
+    assert a.total_bytes == 84000000
+}
+
+test "a new file is noticed even without a finished tick" {
+    let m = Meter.new()
+    let _ = m.take(tick("downloading", 900, 1000))
+    assert m.label() == "video"
+    let p = m.take(tick("downloading", 10, 1000))
+    assert m.label() == "audio"
+    assert p.done_bytes == 910
+}
+
+test "a step before the download does not fill the bar" {
+    let m = Meter.new()
+    m.post("started", "SponsorBlock")
+    assert m.label() == "checking sponsors"
+    assert m.progress().fraction == 0.0
+    m.post("finished", "SponsorBlock")
+    let _ = m.take(tick("downloading", 1, 100))
+    assert m.label() == "video"
+    m.post("started", "Merger")
+    assert m.progress().fraction < 0.5
+}
+
+test "every step has a plain label" {
+    let rows: Vec<(str, str)> = [
+        ("Merger", "merging"), ("ExtractAudio", "extracting audio"), ("EmbedThumbnail", "embedding"),
+        ("EmbedSubtitle", "embedding"), ("Metadata", "embedding"), ("VideoConvertor", "converting"),
+        ("VideoRemuxer", "converting"), ("FixupM3u8", "fixing"), ("ModifyChapters", "cutting"),
+        ("SplitChapters", "splitting"), ("MoveFiles", "finishing"), ("", "finishing"), ("日本語", "finishing"),
+    ]
+    for row in rows {
+        let m = Meter.new()
+        m.post("started", row.0)
+        assert m.label() == row.1
+    }
+}
+
+test "ffmpeg's time lines become a fraction" {
+    assert ffmpeg_progress("out_time_us=2933333", 5.866666) == .Some(0.5)
+    assert ffmpeg_progress("out_time_ms=2933333", 5.866666) == .Some(0.5)
+    assert ffmpeg_progress("out_time=00:00:02.500000", 10.0) == .Some(0.25)
+    assert ffmpeg_progress("out_time=01:00:00.000000", 7200.0) == .Some(0.5)
+    assert ffmpeg_progress("out_time_us=0", 10.0) == .Some(0.0)
+    assert ffmpeg_progress("out_time_us=99000000", 10.0) == .Some(1.0)
+    assert ffmpeg_progress("out_time_us=-9223372036854775808", 10.0) == .Some(0.0)
+    assert ffmpeg_progress("out_time=-00:00:00.033333", 10.0) == .Some(0.0)
+    assert ffmpeg_progress("progress=end", 10.0) == .Some(1.0)
+    assert ffmpeg_progress("progress=end\r\n", 0.0) == .Some(1.0)
+}
+
+test "ffmpeg lines without a usable time give nothing" {
+    let rows: Vec<str> = [
+        "", "frame=90", "fps=0.00", "bitrate=N/A", "total_size=N/A", "speed=48.5x", "progress=continue",
+        "out_time_us=N/A", "out_time_ms=N/A", "out_time=N/A", "out_time_us=", "out_time=", "out_time=1:2",
+        "out_time=a:b:c", "out_time=::", "out_time_us=abc", "out_time_us=nan", "out_time_us=inf", "out_time", "=",
+        "out_time_us=99999999999999999999999999999999999999999999999999999999", "é=é", "out_time=00:00:é",
+    ]
+    for row in rows { assert ffmpeg_progress(row, 10.0) is .None }
+    assert ffmpeg_progress("out_time_us=2933333", 0.0) is .None
+    assert ffmpeg_progress("out_time_us=2933333", -4.0) is .None
+    assert ffmpeg_progress("out_time_us=2933333", 0.0 / 0.0) is .None
+    assert ffmpeg_progress("out_time_us=1e400", 10.0) == .Some(1.0)
+}
