@@ -1,0 +1,37 @@
+/// The Mac, through `mac/desk.m` and `mac/proc.m`.
+namespace leech
+
+pub extern service Desk {
+    fn window_visible() -> u64 = "leech_window_visible"
+    fn window_setup() = "leech_window_setup"
+    fn reduce_motion() -> u64 = "leech_reduce_motion"
+    fn folder(which: u64, mut out: [u8]) -> u64 = "leech_folder"
+    fn clipboard_count() -> u64 = "leech_clipboard_count"
+    fn reveal(path: [u8]) = "leech_reveal"
+    fn open(path: [u8]) = "leech_open"
+}
+
+pub extern service Proc {
+    fn path(front: [u8]) = "leech_proc_path"
+    fn start(args: [u8]) -> u64 = "leech_proc_start"
+    fn read(handle: u64, which: u64, mut into: [u8]) -> u64 = "leech_proc_read"
+    fn status(handle: u64) -> i64 = "leech_proc_status"
+    fn stop(handle: u64) = "leech_proc_stop"
+    fn free(handle: u64) = "leech_proc_free"
+    fn stop_all() = "leech_proc_stop_all"
+}
+
+pub const HOME: u64 = 0
+pub const DOWNLOADS: u64 = 1
+pub const MOVIES: u64 = 2
+pub const SUPPORT: u64 = 3
+
+/// One of the Mac's well-known folders.
+pub fn place(which: u64) -> str needs { Desk } {
+    let out: Vec<u8> = Vec.filled(1024, 0u8)
+    let n = {
+        let into: [u8] = out.slice_mut(0, 1024)
+        Desk.folder(which, mut into)
+    }
+    std.text.from_utf8_lossy(out.view_of()[0..n])
+}
