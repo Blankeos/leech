@@ -216,7 +216,7 @@ pub fn remember(mut history: Vec<Past>, p: Past, cap: u64) {
 }
 
 /// One line of text: no control characters, no spaces at the ends, at most `max` bytes.
-priv fn one_line(s: str, max: u64) -> str {
+priv fn tidy_line(s: str, max: u64) -> str {
     let out = std.bytes.Bytes.new()
     for i in 0..s.len() {
         let b = s.byte(i)
@@ -240,7 +240,7 @@ priv fn at_most(n: u64, max: u64) -> u64 {
 
 /// The recipe with every number in a sane range and every text on one line. Used on anything read from a file.
 pub fn recipe_tidy(r: Recipe) -> Recipe {
-    let name = one_line(r.name, MAX_NAME_BYTES)
+    let name = tidy_line(r.name, MAX_NAME_BYTES)
     Recipe {
         name: if name.is_empty() { "Preset" } else { name },
         max_height: at_most(r.max_height, 8640),
@@ -248,15 +248,15 @@ pub fn recipe_tidy(r: Recipe) -> Recipe {
         sound_kbps: at_most(r.sound_kbps, 1024),
         from_s: at_most(r.from_s, 2592000),
         to_s: at_most(r.to_s, 2592000),
-        sub_langs: one_line(r.sub_langs, MAX_FIELD_BYTES),
-        folder: one_line(r.folder, MAX_FIELD_BYTES),
-        template: one_line(r.template, MAX_FIELD_BYTES),
+        sub_langs: tidy_line(r.sub_langs, MAX_FIELD_BYTES),
+        folder: tidy_line(r.folder, MAX_FIELD_BYTES),
+        template: tidy_line(r.template, MAX_FIELD_BYTES),
         limit_kbps: at_most(r.limit_kbps, 10000000),
-        proxy: one_line(r.proxy, MAX_FIELD_BYTES),
+        proxy: tidy_line(r.proxy, MAX_FIELD_BYTES),
         retries: at_most(r.retries, 100),
         sleep_s: at_most(r.sleep_s, 3600),
         fragments: if r.fragments < 1 { 1 } else { at_most(r.fragments, 64) },
-        extra: one_line(r.extra, MAX_FIELD_BYTES),
+        extra: tidy_line(r.extra, MAX_FIELD_BYTES),
         ..r.clone()
     }
 }
@@ -312,7 +312,7 @@ pub fn preset_add(mut presets: Vec<Recipe>, r: Recipe) -> u64 {
 /// Renames the preset at `index`. Refuses an empty name, a name another preset has, or an index that is not there.
 pub fn preset_rename(mut presets: Vec<Recipe>, index: u64, name: str) -> bool {
     if index >= presets.len() { return false }
-    let clean = one_line(name, MAX_NAME_BYTES)
+    let clean = tidy_line(name, MAX_NAME_BYTES)
     if clean.is_empty() || name_taken(presets, clean, .Some(index)) { return false }
     presets[index].name = clean
     true

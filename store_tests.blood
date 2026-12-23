@@ -26,7 +26,7 @@ priv fn names() -> Vec<str> needs { std.sys.Fs } {
     found
 }
 
-priv fn named(name: str) -> Recipe {
+priv fn preset_named(name: str) -> Recipe {
     Recipe { name: name.clone() }
 }
 
@@ -122,7 +122,7 @@ test "saving twice replaces the file and leaves no temporary files" {
         assert save_settings(DIR, Settings { lanes: 7 })
         assert save_queue(DIR, busy_queue())
         assert save_queue(DIR, Queue.new(7))
-        assert save_presets(DIR, [named("A")])
+        assert save_presets(DIR, [preset_named("A")])
         assert save_history(DIR, [])
         let s = load(DIR)
         assert s.settings.lanes == 7
@@ -134,7 +134,7 @@ test "saving twice replaces the file and leaves no temporary files" {
 test "saving says no when the disk refuses" {
     provide { std.sys.Fs.Empty } {
         assert !save_settings(DIR, Settings {})
-        assert !save_presets(DIR, [named("A")])
+        assert !save_presets(DIR, [preset_named("A")])
         assert !save_queue(DIR, Queue.new(1))
         assert !save_history(DIR, [])
         assert load(DIR) == Saved {}
@@ -162,7 +162,7 @@ test "empty and blank files load as defaults without a copy" {
 
 test "a corrupt file gives that part's default and is copied aside" {
     provide { std.sys.MemFs } {
-        assert save_presets(DIR, [named("Keep me")])
+        assert save_presets(DIR, [preset_named("Keep me")])
         put("settings.json", "{\"lanes\": 5, this is not json")
         put("queue.json", "<html>oops</html>")
         put("history.json", "nonsense")
@@ -181,7 +181,7 @@ test "a corrupt file gives that part's default and is copied aside" {
 test "a file cut short at any byte never traps and never loses the rest" {
     provide { std.sys.MemFs } {
         assert save_settings(DIR, Settings { lanes: 6, onboarded: true })
-        assert save_presets(DIR, [named("A"), named("B")])
+        assert save_presets(DIR, [preset_named("A"), preset_named("B")])
         assert save_queue(DIR, busy_queue())
         let history: Vec<Past> = []
         remember(mut history, Past { title: "One", when: 1 }, 10)
@@ -281,9 +281,9 @@ test "wild values in the files are pulled into range" {
 test "the chosen preset is kept only while it exists" {
     provide { std.sys.MemFs } {
         assert save_settings(DIR, Settings { preset: 2 })
-        assert save_presets(DIR, [named("A"), named("B")])
+        assert save_presets(DIR, [preset_named("A"), preset_named("B")])
         assert load(DIR).settings.preset == 0
-        assert save_presets(DIR, [named("A"), named("B"), named("C")])
+        assert save_presets(DIR, [preset_named("A"), preset_named("B"), preset_named("C")])
         assert load(DIR).settings.preset == 2
     }
 }
@@ -300,18 +300,18 @@ test "remember keeps the newest first and drops the oldest past the cap" {
 
 test "adding a preset numbers a name that is taken" {
     let presets: Vec<Recipe> = []
-    assert preset_add(mut presets, named("Edit-ready")) == 0
-    assert preset_add(mut presets, named("Edit-ready")) == 1
-    assert preset_add(mut presets, named("edit-READY")) == 2
-    assert preset_add(mut presets, named("Edit-ready 2")) == 3
-    assert preset_add(mut presets, named("  ")) == 4
-    assert preset_add(mut presets, named("1080")) == 5
-    assert preset_add(mut presets, named("1080")) == 6
+    assert preset_add(mut presets, preset_named("Edit-ready")) == 0
+    assert preset_add(mut presets, preset_named("Edit-ready")) == 1
+    assert preset_add(mut presets, preset_named("edit-READY")) == 2
+    assert preset_add(mut presets, preset_named("Edit-ready 2")) == 3
+    assert preset_add(mut presets, preset_named("  ")) == 4
+    assert preset_add(mut presets, preset_named("1080")) == 5
+    assert preset_add(mut presets, preset_named("1080")) == 6
     assert preset_names(presets) == ["Edit-ready", "Edit-ready 2", "edit-READY 3", "Edit-ready 4", "Preset", "1080", "1080 2"]
 }
 
 test "renaming refuses an empty or taken name" {
-    let presets: Vec<Recipe> = [named("A"), named("B")]
+    let presets: Vec<Recipe> = [preset_named("A"), preset_named("B")]
     assert !preset_rename(mut presets, 0, "")
     assert !preset_rename(mut presets, 0, "   ")
     assert !preset_rename(mut presets, 0, "b")
@@ -322,7 +322,7 @@ test "renaming refuses an empty or taken name" {
 }
 
 test "removing never takes the last preset" {
-    let presets: Vec<Recipe> = [named("A"), named("B")]
+    let presets: Vec<Recipe> = [preset_named("A"), preset_named("B")]
     assert !preset_remove(mut presets, 2)
     assert preset_remove(mut presets, 0)
     assert !preset_remove(mut presets, 0)
@@ -332,7 +332,7 @@ test "removing never takes the last preset" {
 }
 
 test "moving a preset reorders and clamps" {
-    let presets: Vec<Recipe> = [named("A"), named("B"), named("C"), named("D")]
+    let presets: Vec<Recipe> = [preset_named("A"), preset_named("B"), preset_named("C"), preset_named("D")]
     preset_move(mut presets, 0, 2)
     assert preset_names(presets) == ["B", "C", "A", "D"]
     preset_move(mut presets, 3, 0)
@@ -349,14 +349,14 @@ test "the choice follows its preset through every move and removal" {
         for chosen in 0..len {
             for from in 0..len + 1 {
                 for to in 0..len + 2 {
-                    let presets: Vec<Recipe> = [named("p${i}") for i in 0..len]
+                    let presets: Vec<Recipe> = [preset_named("p${i}") for i in 0..len]
                     preset_move(mut presets, from, to)
                     let at = chosen_after_move(chosen, from, to, len)
                     assert presets[at].name == "p${chosen}"
                 }
             }
             for removed in 0..len {
-                let presets: Vec<Recipe> = [named("p${i}") for i in 0..len]
+                let presets: Vec<Recipe> = [preset_named("p${i}") for i in 0..len]
                 if preset_remove(mut presets, removed) {
                     let at = chosen_after_remove(chosen, removed, presets.len())
                     assert at < presets.len()
@@ -458,7 +458,7 @@ test "everything round trips on the real disk, in a folder that did not exist" {
         let q = busy_queue()
         let history: Vec<Past> = []
         remember(mut history, Past { title: "One", url: "u", path: "/1.mp4", preset: "Edit-ready", when: 100, bytes: 5 }, 10)
-        let ok = save_settings(folder, Settings { lanes: 4, onboarded: true }) && save_presets(folder, [named("A"), named("B")]) && save_queue(folder, q) && save_history(folder, history)
+        let ok = save_settings(folder, Settings { lanes: 4, onboarded: true }) && save_presets(folder, [preset_named("A"), preset_named("B")]) && save_queue(folder, q) && save_history(folder, history)
         let again = save_queue(folder, q)
         let s = load(folder)
         let listed: Vec<str> = try { [e.name.clone() for e in std.sys.Fs.list(folder)?] } catch { std.sys.IoError { .. } => [] }

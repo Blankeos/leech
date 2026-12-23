@@ -137,10 +137,6 @@ pub fn Meter.planned(extras: u64, media: u64, audio_only: bool) -> Meter {
     Meter { extras, media: if media == 0 { 1 } else { media }, audio_only }
 }
 
-priv fn add_capped(a: u64, b: u64) -> u64 {
-    if a > 18446744073709551615 - b { 18446744073709551615 } else { a + b }
-}
-
 /// How much one file counts for: its size, or 1 when nobody knows.
 priv fn weight_of(total: u64, done: u64) -> f64 {
     let bytes = if total > done { total } else { done }
