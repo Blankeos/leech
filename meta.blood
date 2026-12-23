@@ -1,0 +1,241 @@
+/// Reads what yt-dlp says a link is (`--dump-single-json --flat-playlist`): one video with its
+/// formats, or a playlist with its entries.
+namespace leech
+
+/// One video in a playlist, before anything about its formats is known.
+@derive(Eq, Show, std.Json)
+pub struct Entry {
+    url: str = ""
+    title: str = ""
+    duration_s: u64 = 0
+    uploader: str = ""
+    /// Address of the thumbnail picture.
+    thumb: str = ""
+}
+
+/// What a link turned out to be. Empty text and zeroes mean "not known".
+@derive(Eq, Show, std.Json)
+pub struct Info {
+    id: str = ""
+    title: str = ""
+    uploader: str = ""
+    duration_s: u64 = 0
+    /// Address of the thumbnail picture.
+    thumb: str = ""
+    /// The page the video lives on.
+    url: str = ""
+    /// yt-dlp's name for the site: "Youtube", "Vimeo".
+    site: str = ""
+    is_live: bool = false
+    is_playlist: bool = false
+    entries: Vec<Entry> = []
+    /// Every picture height on offer, tallest first.
+    heights: Vec<u64> = []
+    max_fps: u64 = 0
+    has_h264: bool = false
+    has_hdr: bool = false
+    has_audio: bool = false
+    /// Languages with subtitles someone wrote.
+    sub_langs: Vec<str> = []
+    /// How many languages have machine-made subtitles.
+    auto_sub_langs: u64 = 0
+    chapters: u64 = 0
+    /// Bytes of the format yt-dlp would pick, exact or estimated.
+    size: u64 = 0
+}
+
+/// A text field, or "" when it is missing, null or not text.
+priv fn text_at(n: std.json.DocNode, key: str) -> str {
+    let .Some(v) = n.get(key) else { return "" }
+    std.text.trim(v.as_str() ?? "")
+}
+
+/// The first of `keys` that holds text.
+priv fn first_text(n: std.json.DocNode, keys: Vec<str>) -> str {
+    for key in keys {
+        let found = text_at(n, key)
+        if !found.is_empty() { return found }
+    }
+    ""
+}
+
+/// A number field rounded down, or 0 when it is missing, null, negative or not a number.
+priv fn number_at(n: std.json.DocNode, key: str) -> u64 {
+    let .Some(v) = n.get(key) else { return 0 }
+    if v.as_u64() is .Some(exact) { return exact }
+    whole(v.as_f64() ?? 0.0)
+}
+
+priv fn bool_at(n: std.json.DocNode, key: str) -> bool {
+    let .Some(v) = n.get(key) else { return false }
+    v.as_bool() ?? false
+}
+
+/// How many items a list field has (`list`) or how many fields an object field has.
+priv fn count_at(n: std.json.DocNode, key: str, list: bool) -> u64 {
+    let .Some(v) = n.get(key) else { return 0 }
+    if (list && v.is_array()) || (!list && v.is_object()) { v.len() } else { 0 }
+}
+
+/// The `thumbnail` field, else the biggest of `thumbnails`, where the last of equals wins
+/// because yt-dlp lists them worst first.
+priv fn thumb_of(n: std.json.DocNode) -> str {
+    let single = text_at(n, "thumbnail")
+    if !single.is_empty() { return single }
+    let .Some(list) = n.get("thumbnails") else { return "" }
+    if !list.is_array() { return "" }
+    let best = ""
+    let best_area: f64 = 0.0
+    let it = list.elems()
+    loop {
+        let .Some(t) = it.next(list) else { break }
+        let url = text_at(t, "url")
+        if url.is_empty() { continue }
+        let area = number_at(t, "width").to_f64() * number_at(t, "height").to_f64()
+        if area >= best_area {
+            best = url
+            best_area = area
+        }
+    }
+    best
+}
+
+priv fn entry_of(e: std.json.DocNode, playlist_uploader: str) -> Option<Entry> {
+    if !e.is_object() { return .None }
+    let id = text_at(e, "id")
+    let url = first_text(e, ["url", "webpage_url", "original_url"])
+    if url.is_empty() && !id.is_empty() && std.text.ascii_lower_str(text_at(e, "ie_key")) == "youtube" {
+        url = "https://www.youtube.com/watch?v=${id}"
+    }
+    if url.is_empty() { return .None }
+    let title = first_text(e, ["title", "fulltitle"])
+    let uploader = first_text(e, ["uploader", "channel", "uploader_id"])
+    .Some(Entry {
+        title: if title.is_empty() { if id.is_empty() { url.clone() } else { id } } else { title }
+        url
+        duration_s: number_at(e, "duration")
+        uploader: if uploader.is_empty() { playlist_uploader.clone() } else { uploader }
+        thumb: thumb_of(e)
+    })
+}
+
+priv fn format_size(f: std.json.DocNode) -> u64 {
+    let exact = number_at(f, "filesize")
+    if exact > 0 { exact } else { number_at(f, "filesize_approx") }
+}
+
+/// Fills in everything that comes from the list of formats.
+priv fn read_formats(mut info: Info, root: std.json.DocNode) {
+    let .Some(list) = root.get("formats") else { return }
+    if !list.is_array() { return }
+    let tallest: u64 = 0
+    let tallest_size: u64 = 0
+    let it = list.elems()
+    loop {
+        let .Some(f) = it.next(list) else { break }
+        if !f.is_object() || text_at(f, "ext") == "mhtml" { continue }
+        let vcodec = std.text.ascii_lower_str(text_at(f, "vcodec"))
+        let acodec = std.text.ascii_lower_str(text_at(f, "acodec"))
+        if acodec != "none" { info.has_audio = true }
+        let height = number_at(f, "height")
+        if vcodec == "none" || height == 0 { continue }
+        if !info.heights.contains(height) { info.heights.push(height) }
+        let fps = if f.get("fps") is .Some(rate) { whole((rate.as_f64() ?? 0.0) + 0.5) } else { 0 }
+        if fps > info.max_fps && fps < 1000 { info.max_fps = fps }
+        let named = std.text.ascii_lower_str(text_at(f, "format"))
+        if vcodec.starts_with("avc") || vcodec.starts_with("h264") || (vcodec.is_empty() && named.contains("h.264")) {
+            info.has_h264 = true
+        }
+        let range = std.text.ascii_upper_str(text_at(f, "dynamic_range"))
+        if !range.is_empty() && range != "SDR" { info.has_hdr = true }
+        let bytes = format_size(f)
+        if height > tallest {
+            tallest = height
+            tallest_size = bytes
+        } else if height == tallest && bytes > tallest_size {
+            tallest_size = bytes
+        }
+    }
+    info.heights.sort()
+    info.heights.reverse()
+    if info.size == 0 { info.size = tallest_size }
+}
+
+/// The size of what yt-dlp chose: the top-level figure, else its chosen files added up.
+priv fn chosen_size(root: std.json.DocNode) -> u64 {
+    let top = format_size(root)
+    if top > 0 { return top }
+    let .Some(list) = root.get("requested_formats") else { return 0 }
+    if !list.is_array() { return 0 }
+    let sum: u64 = 0
+    let it = list.elems()
+    loop {
+        let .Some(f) = it.next(list) else { break }
+        let bytes = format_size(f)
+        sum = if sum > 18446744073709551615 - bytes { 18446744073709551615 } else { sum + bytes }
+    }
+    sum
+}
+
+/// Reads yt-dlp's description of a link. Missing and null fields are left empty; broken or
+/// unexpected JSON gives a short message instead of a trap.
+pub fn read_info(json: str) -> Result<Info, str> {
+    if std.text.trim_view(json).is_empty() { return .Err("yt-dlp said nothing") }
+    let doc = try { std.json.Doc.parse(json)? } catch { std.json.Bad { .. } => return .Err("Unreadable reply from yt-dlp") }
+    let root = doc.root()
+    if !root.is_object() { return .Err("Unexpected reply from yt-dlp") }
+    let id = text_at(root, "id")
+    let title = first_text(root, ["title", "fulltitle"])
+    let info = Info {
+        title: if title.is_empty() { id.clone() } else { title }
+        id
+        uploader: first_text(root, ["uploader", "channel", "uploader_id", "creator"])
+        duration_s: number_at(root, "duration")
+        thumb: thumb_of(root)
+        url: first_text(root, ["webpage_url", "original_url", "url"])
+        site: first_text(root, ["extractor_key", "ie_key", "extractor"])
+        is_live: bool_at(root, "is_live") || text_at(root, "live_status") == "is_live"
+        is_playlist: text_at(root, "_type") == "playlist"
+        auto_sub_langs: count_at(root, "automatic_captions", false)
+        chapters: count_at(root, "chapters", true)
+        size: chosen_size(root)
+    }
+    if root.get("entries") is .Some(list) {
+        if list.is_array() {
+            info.is_playlist = true
+            let it = list.elems()
+            loop {
+                let .Some(e) = it.next(list) else { break }
+                if entry_of(e, info.uploader) is .Some(entry) { info.entries.push(entry) }
+            }
+        }
+    }
+    if root.get("subtitles") is .Some(subs) {
+        if subs.is_object() {
+            let it = subs.fields()
+            loop {
+                let .Some(field) = it.next(subs) else { break }
+                let lang = field.key_str()
+                if !lang.is_empty() && lang != "live_chat" && field.value.is_array() && field.value.len() > 0 {
+                    info.sub_langs.push(lang)
+                }
+            }
+        }
+    }
+    read_formats(mut info, root)
+    .Ok(info)
+}
+
+/// The picture height a job would really get for a height cap. 0 as the cap means the best.
+/// When every format is taller than the cap the shortest one is used, as yt-dlp's `-S res:` does.
+/// 0 when the link has no picture.
+pub fn best_under(info: Info, cap: u64) -> u64 {
+    if info.heights.is_empty() { return 0 }
+    let best: u64 = 0
+    let shortest: u64 = 18446744073709551615
+    for h in info.heights {
+        if (cap == 0 || h <= cap) && h > best { best = h }
+        if h < shortest { shortest = h }
+    }
+    if best > 0 { best } else { shortest }
+}

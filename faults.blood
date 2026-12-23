@@ -1,0 +1,174 @@
+/// Turns what yt-dlp wrote when it failed into a reason a person can act on.
+namespace leech
+
+priv fn says_any(text: str, needles: Vec<str>) -> bool {
+    for needle in needles {
+        if text.contains(needle) { return true }
+    }
+    false
+}
+
+/// Picks the reason from the error text, already lowercased. The order matters: the specific
+/// reasons come before the general ones they can be mistaken for.
+priv fn kind_of(e: str) -> FaultKind {
+    if says_any(e, ["ffmpeg not found", "ffmpeg is not installed", "ffmpeg could not be found", "ffprobe not found"]) {
+        return .NoFfmpeg
+    }
+    if says_any(e, ["no space left on device", "errno 28", "disk quota exceeded"]) { return .DiskFull }
+    if says_any(e, ["http error 429", "too many requests", "rate-limited", "rate limited", "rate limit exceeded"]) {
+        return .Busy
+    }
+    if says_any(e, [
+        "this live event will begin in", "premieres in", "premiere will begin", "has not started", "is not currently live",
+        "is offline",
+    ]) {
+        return .NotLive
+    }
+    if says_any(e, [
+        "age-restricted", "age restricted", "confirm your age", "verify your age", "inappropriate for some users",
+        "age verification", "age-gated",
+    ]) {
+        return .AgeGate
+    }
+    if says_any(e, ["private video", "video is private", "is private", "this is a private"]) { return .Private }
+    if says_any(e, [
+        "in your country", "from your location", "in your region", "in your location", "geo restrict", "geo-restrict",
+        "geo-block", "geoblock", "georestrict", "not available in the ",
+    ]) {
+        return .Region
+    }
+    if says_any(e, ["drm protected", "drm protection", "drm-protected"]) { return .Unsupported }
+    if says_any(e, [
+        "not a bot", "sign in", "signed in", "log in", "logged in", "logged-in", "login required", "login cookies",
+        "members-only", "members only", "join this channel", "channel's members", "--cookies", "account credentials",
+        "registered users", "requires authentication", "authentication required", "subscribers only",
+        "subscriber-only", "requires payment", "http error 401",
+    ]) {
+        return .SignIn
+    }
+    if says_any(e, ["requested format is not available", "requested format not available"]) { return .NoFormat }
+    if says_any(e, ["unsupported url", "is not a valid url", "no suitable extractor"]) { return .Unsupported }
+    if says_any(e, [
+        "failed to resolve", "name resolution", "name or service not known", "nodename nor servname", "getaddrinfo",
+        "timed out", "timeout", "connection reset", "connection refused", "connection aborted", "connection broken",
+        "network is unreachable", "no route to host", "unable to connect", "remote end closed", "urlopen error",
+        "incompleteread", "incomplete data received", "ssl:", "sslerror", "transporterror", "internet connection",
+        "network is down", "broken pipe",
+    ]) {
+        return .Network
+    }
+    if says_any(e, [
+        "video unavailable", "video is unavailable", "is unavailable", "not available", "has been removed",
+        "was removed", "been deleted", "was deleted", "does not exist", "doesn't exist", "no longer available",
+        "has been terminated", "account has been suspended", "http error 404", "http error 410", "not found",
+        "no longer exists",
+    ]) {
+        return .Gone
+    }
+    if says_any(e, [
+        "unable to extract", "failed to extract", "extraction failed", "please report this issue", "http error 403",
+        "no video formats found", "failed to parse json", "unable to decrypt", "latest version",
+    ]) {
+        return .Outdated
+    }
+    .Unknown
+}
+
+priv fn is_drm(e: str) -> bool { says_any(e, ["drm protected", "drm protection", "drm-protected"]) }
+
+/// The title and the hint for a reason. The hint for `.Unknown` is written from the error itself.
+priv fn words_for(kind: FaultKind) -> (str, str) {
+    match kind {
+        .SignIn => ("Sign-in needed", "Turn on Cookies from browser in Network settings, then try again.")
+        .AgeGate => ("Age-restricted", "Sign in to the site in your browser, then turn on Cookies from browser.")
+        .Region => ("Blocked in your region", "Set a proxy in another country in Network settings.")
+        .Private => ("Private video", "Only invited accounts can see it; turn on Cookies from browser if yours can.")
+        .Gone => ("Video unavailable", "It was removed, or the link is wrong.")
+        .NoFormat => ("Format not available", "Pick another preset or change the quality cap.")
+        .Outdated => ("Site changed", "Update yt-dlp in Settings, then try again.")
+        .Network => ("No connection", "Check your internet connection, then try again.")
+        .Busy => ("Site is busy", "Wait a few minutes, or slow down in Network settings.")
+        .DiskFull => ("Disk full", "Free up space or choose another folder.")
+        .NoFfmpeg => ("ffmpeg missing", "Install ffmpeg in Settings to merge and convert.")
+        .Unsupported => ("Link not supported", "yt-dlp can't download from this page.")
+        .NotLive => ("Not live yet", "Try again when the stream starts.")
+        .Unknown => ("Download failed", "yt-dlp stopped without saying why.")
+    }
+}
+
+/// Where a cookie value could start on a line, or the line's length if nowhere. `lower` is the
+/// line in lowercase, so positions match.
+priv fn secret_at(lower: str) -> u64 {
+    let at = lower.len()
+    let marks: Vec<str> = ["--cookies", "cookie:", "cookie=", "cookies:", "cookies=", "cookie\"", "cookies\"", "cookie'", "cookies'"]
+    for mark in marks {
+        let found = try { lower.find(mark)? } catch { NotFound { .. } => continue }
+        let end = found + mark.len()
+        if end < at { at = end }
+    }
+    at
+}
+
+/// One line made safe to show: nothing after a cookie option or header, and not too long.
+priv fn safe_line(line: str, limit: u64) -> str {
+    let text = std.text.trim(line)
+    let cut = secret_at(std.text.ascii_lower_str(text))
+    let end = text.floor_char_boundary(std.num.min(cut, limit))
+    if end >= text.len() { return text }
+    "${std.text.trim_end(text[..end])}…"
+}
+
+priv fn is_error_line(line: str) -> bool {
+    line.starts_with("ERROR:") || line.contains(": error:")
+}
+
+/// Explains a failure from the last lines yt-dlp wrote. Cookie values never reach the result.
+pub fn explain(output: str) -> Fault {
+    let lines: Vec<str> = []
+    for raw in output.lines() {
+        let line = std.text.trim(raw)
+        if !line.is_empty() { lines.push(line) }
+    }
+    let errors = ""
+    let warnings = ""
+    let last_error = ""
+    for line in lines {
+        if is_error_line(line) {
+            errors.push(line)
+            errors.push("\n")
+            last_error = line.clone()
+        } else if line.starts_with("WARNING:") {
+            warnings.push(line)
+            warnings.push("\n")
+        }
+    }
+    // Without an ERROR line, every line is evidence.
+    let evidence = if errors.is_empty() { std.text.join(lines, "\n") } else { errors }
+    let lower = std.text.ascii_lower_str(evidence).replace("’", "'")
+    let kind = kind_of(lower)
+    // A missing format is yt-dlp's fault when it also failed to read the site's player.
+    if kind is .NoFormat && std.text.ascii_lower_str(warnings).contains("extraction failed") { kind = .Outdated }
+    let words = words_for(kind)
+    let title = words.0.clone()
+    let hint = words.1.clone()
+    if kind is .Unsupported && is_drm(lower) {
+        title = "Copy-protected"
+        hint = "This video is DRM-protected and can't be downloaded."
+    }
+    if kind is .Unknown && !last_error.is_empty() {
+        let said = try { last_error.strip_prefix("ERROR:")? } catch { NotFound { .. } => last_error.clone() }
+        let quoted = safe_line(said, 140)
+        if !quoted.is_empty() { hint = quoted }
+    }
+    let from = if lines.len() > 6 { lines.len() - 6 } else { 0 }
+    let shown: Vec<str> = []
+    for i in from..lines.len() { shown.push(safe_line(lines[i], 300)) }
+    Fault { kind, title, hint, detail: std.text.join(shown, "\n") }
+}
+
+/// Whether simply trying again, with nothing changed, could work. True for a dropped connection,
+/// a busy site and failures nobody can name. False where the person has to change something first
+/// (sign in, set a proxy, update yt-dlp, free space) or wait for a stream to start.
+pub fn can_retry(kind: FaultKind) -> bool {
+    kind is .Network | .Busy | .Unknown
+}

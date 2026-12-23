@@ -1,0 +1,167 @@
+namespace leech
+
+priv fn kind_for(output: str) -> FaultKind { explain(output).kind }
+
+test "messages captured from yt-dlp 2026.12.12 get the right reason" {
+    let rows: Vec<(str, FaultKind)> = [
+        ("ERROR: Unsupported URL: https://example.com/", .Unsupported),
+        ("ERROR: [youtube] xxxxxxxxxxx: This video is unavailable", .Gone),
+        ("ERROR: [generic] v: Unable to download webpage: HTTPSConnection(host='nonexistent-host-zzz.invalid', port=443): Failed to resolve 'nonexistent-host-zzz.invalid' ([Errno 8] nodename nor servname provided, or not known) (caused by TransportError(\"HTTPSConnection(host='nonexistent-host-zzz.invalid', port=443): Failed to resolve 'nonexistent-host-zzz.invalid' ([Errno 8] nodename nor servname provided, or not known)\"))", .Network),
+        ("ERROR: [generic] 404: Unable to download webpage: HTTP Error 404: Not Found (caused by <HTTPError 404: Not Found>)", .Gone),
+        ("ERROR: [generic] 429: Unable to download webpage: HTTP Error 429: Too Many Requests (caused by <HTTPError 429: Too Many Requests>)", .Busy),
+        ("ERROR: [youtube] jNQXAC9IVRw: Requested format is not available. Use --list-formats for a list of available formats", .NoFormat),
+        ("ERROR: [vimeo] 1084537: The web client only works when logged-in. Use --cookies, --cookies-from-browser, --username and --password, --netrc-cmd, or --netrc (vimeo) to provide account credentials. See  https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp  for how to manually pass cookies", .SignIn),
+        ("ERROR: [twitch:vod] 1: Video 1 does not exist", .Gone),
+    ]
+    for row in rows { std.test.assert_eq(row.0, kind_for(row.0), row.1) }
+}
+
+test "yt-dlp's other well-known messages get the right reason" {
+    let rows: Vec<(str, FaultKind)> = [
+        ("ERROR: [youtube] abc: Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies for the authentication. See  https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp  for how to manually pass cookies", .SignIn),
+        ("ERROR: [youtube] abc: Sign in to confirm you're not a bot", .SignIn),
+        ("ERROR: [youtube] abc: Join this channel to get access to members-only content like this video, and other exclusive perks.", .SignIn),
+        ("ERROR: [youtube] abc: This video is available to this channel's members on level: Gold (or any higher level).", .SignIn),
+        ("ERROR: [instagram] abc: This video is only available for registered users. Use --cookies, --cookies-from-browser, --username and --password, --netrc-cmd, or --netrc (instagram) to provide account credentials", .SignIn),
+        ("ERROR: [twitter] 1: NSFW tweet requires authentication. Use --cookies", .SignIn),
+        ("ERROR: [patreon] 1: You need to log in to access this content", .SignIn),
+        ("ERROR: [youtube] abc: Sign in to confirm your age. This video may be inappropriate for some users. Use --cookies-from-browser or --cookies for the authentication.", .AgeGate),
+        ("ERROR: [vimeo] 1: This video is age-restricted", .AgeGate),
+        ("ERROR: [youtube] abc: Video unavailable. The uploader has not made this video available in your country", .Region),
+        ("ERROR: [bbc] abc: This video is not available from your location due to geo restriction. You might want to use a VPN or a proxy server (with --proxy) to workaround.", .Region),
+        ("ERROR: [youtube] abc: This video contains content from X, who has blocked it in your country on copyright grounds", .Region),
+        ("ERROR: [youtube] abc: Private video. Sign in if you've been granted access to this video. Use --cookies-from-browser or --cookies for the authentication.", .Private),
+        ("ERROR: [youtube] abc: Video unavailable. This video is private", .Private),
+        ("ERROR: [youtube] abc: Video unavailable. This video has been removed by the uploader", .Gone),
+        ("ERROR: [youtube] abc: Video unavailable. This video is no longer available because the YouTube account associated with this video has been terminated.", .Gone),
+        ("ERROR: [youtube] abc: This video has been removed for violating YouTube's Terms of Service", .Gone),
+        ("ERROR: [generic] x: Unable to download webpage: HTTP Error 410: Gone (caused by <HTTPError 410: Gone>)", .Gone),
+        ("ERROR: [youtube] abc: Unable to extract initial player response; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U", .Outdated),
+        ("ERROR: [youtube] abc: nsig extraction failed: Some formats may be missing", .Outdated),
+        ("ERROR: [youtube] abc: Signature extraction failed: Some formats may be missing", .Outdated),
+        ("ERROR: unable to download video data: HTTP Error 403: Forbidden", .Outdated),
+        ("ERROR: [tiktok] 1: No video formats found!; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= ", .Outdated),
+        ("ERROR: [generic] x: Unable to download webpage: <urlopen error [Errno -3] Temporary failure in name resolution>", .Network),
+        ("ERROR: unable to download video data: [Errno 54] Connection reset by peer", .Network),
+        ("ERROR: [youtube] abc: Unable to download API page: The read operation timed out", .Network),
+        ("ERROR: [generic] x: Unable to download webpage: [Errno 61] Connection refused", .Network),
+        ("ERROR: unable to download video data: [Errno 51] Network is unreachable", .Network),
+        ("ERROR: [youtube] abc: This content isn't available, try again later. Your account has been rate-limited by YouTube for up to an hour.", .Busy),
+        ("ERROR: unable to write data: [Errno 28] No space left on device", .DiskFull),
+        ("ERROR: Postprocessing: ffmpeg not found. Please install or provide the path using --ffmpeg-location", .NoFfmpeg),
+        ("ERROR: ffprobe and ffmpeg not found. Please install or provide the path using --ffmpeg-location", .NoFfmpeg),
+        ("ERROR: You have requested merging of multiple formats but ffmpeg is not installed. Aborting due to --abort-on-error", .NoFfmpeg),
+        ("ERROR: [youtube] abc: This live event will begin in 3 hours.", .NotLive),
+        ("ERROR: [youtube] abc: Premieres in 45 minutes", .NotLive),
+        ("ERROR: [twitch:stream] someone: The channel is not currently live", .NotLive),
+        ("ERROR: [generic] 'not a link' is not a valid URL", .Unsupported),
+        ("ERROR: [netflix] 1: This video is DRM protected", .Unsupported),
+        ("ERROR: Something nobody has seen before", .Unknown),
+        ("", .Unknown),
+    ]
+    for row in rows { std.test.assert_eq(row.0, kind_for(row.0), row.1) }
+}
+
+test "the error line decides, not the chatter around it" {
+    let out = "[youtube] Extracting URL: https://www.youtube.com/watch?v=xxxxxxxxxxx
+[youtube] xxxxxxxxxxx: Downloading webpage
+WARNING: [youtube] No supported JavaScript runtime could be found. Only deno is enabled by default; YouTube extraction without a JS runtime has been deprecated, and some formats may be missing.
+ERROR: [youtube] xxxxxxxxxxx: This video is unavailable"
+    let f = explain(out)
+    assert f.kind is .Gone
+    assert f.title == "Video unavailable"
+    assert f.detail.lines().len() == 4
+    assert f.detail.ends_with("ERROR: [youtube] xxxxxxxxxxx: This video is unavailable")
+}
+
+test "a missing format after a failed player read means yt-dlp is out of date" {
+    let out = "WARNING: [youtube] abc: nsig extraction failed: Some formats may be missing
+ERROR: [youtube] abc: Requested format is not available. Use --list-formats for a list of available formats"
+    assert kind_for(out) is .Outdated
+}
+
+test "without an error line every line is evidence" {
+    assert kind_for("[download] Got error: The read operation timed out. Retrying (1/10)...") is .Network
+    assert kind_for("OSError: [Errno 28] No space left on device") is .DiskFull
+    assert kind_for("yt-dlp: error: no such option: --frobnicate") is .Unknown
+    assert explain("yt-dlp: error: no such option: --frobnicate").hint == "yt-dlp: error: no such option: --frobnicate"
+}
+
+test "every reason has a short title and a one-sentence hint" {
+    let kinds: Vec<FaultKind> = [
+        .SignIn, .AgeGate, .Region, .Private, .Gone, .NoFormat, .Outdated, .Network, .Busy, .DiskFull, .NoFfmpeg,
+        .Unsupported, .NotLive, .Unknown,
+    ]
+    for k in kinds {
+        let words = words_for(k)
+        assert !words.0.is_empty() && words.0.split(" ").len() <= 4 && words.0.len() <= 24
+        assert words.1.ends_with(".") && words.1.len() <= 80
+        assert std.text.count(words.1, ". ") == 0
+    }
+    assert explain("ERROR: [youtube] a: Sign in to confirm you’re not a bot").hint.contains("Cookies from browser")
+    assert explain("ERROR: geo restricted").hint.contains("proxy")
+    assert explain("ERROR: Requested format is not available").hint.contains("preset")
+    assert explain("ERROR: Unable to extract x").hint.contains("Update yt-dlp")
+    assert explain("ERROR: HTTP Error 429: Too Many Requests").hint.contains("slow down")
+    let drm = explain("ERROR: [x] 1: This video is DRM protected")
+    assert drm.title == "Copy-protected"
+}
+
+test "an unknown failure quotes the last error, cut to fit" {
+    let f = explain("ERROR: first thing\nERROR: [site] id: The flux capacitor is empty\n")
+    assert f.kind is .Unknown
+    assert f.title == "Download failed"
+    assert f.hint == "[site] id: The flux capacitor is empty"
+    let long = explain("ERROR: ${std.text.repeat("word ", 200)}")
+    assert long.hint.len() <= 144
+    assert long.hint.ends_with("…")
+    let wide = explain("ERROR: ${std.text.repeat("日本語", 200)}")
+    assert wide.hint.len() <= 144 && wide.hint.ends_with("…")
+    assert explain("").hint == "yt-dlp stopped without saying why."
+    assert explain(" \n\n \r\n").detail == ""
+}
+
+test "detail keeps only the last six lines" {
+    let f = explain("one\ntwo\n\nthree\nfour\n  \nfive\nsix\nseven\nERROR: eight")
+    assert f.detail == "three\nfour\nfive\nsix\nseven\nERROR: eight"
+    assert explain("only").detail == "only"
+}
+
+test "cookie values never reach the detail or the hint" {
+    let out = "[debug] Command-line config: ['--cookies', '/Users/me/secret-cookies.txt', '-f', 'best']
+[debug] Request headers: Cookie: SID=topsecret123; HSID=alsosecret
+[debug] {\"cookies\": \"ia-csrf=461053ad; Domain=.archive.org\"}
+yt-dlp --cookies-from-browser chrome:Profile9 https://example.com
+ERROR: bad thing happened with cookie=SESSIONVALUE99 in the jar"
+    let f = explain(out)
+    let all = "${f.detail}\n${f.hint}\n${f.title}"
+    let secrets: Vec<str> = ["secret-cookies", "topsecret123", "alsosecret", "461053ad", "Profile9", "SESSIONVALUE99"]
+    for s in secrets { assert !all.contains(s) }
+    assert f.detail.lines().len() == 5
+    assert f.hint == "bad thing happened with cookie=…"
+}
+
+test "hostile output is explained without trapping" {
+    let rows: Vec<str> = [
+        "\u{0}\u{1}\u{2}", "ERROR:", "ERROR: ", "ERROR:ERROR:ERROR:", "WARNING:", "é", "\n\n\n", "--cookies", "cookie:",
+        "ERROR: --cookies", "ERROR: 日本語のエラー", "\u{feff}ERROR: x", "ERROR: \u{202e}reversed",
+    ]
+    for row in rows {
+        let f = explain(row)
+        assert !f.title.is_empty()
+        assert !f.hint.is_empty()
+    }
+    let huge = explain(std.text.repeat("ERROR: [x] nothing known about this one\n", 20000))
+    assert huge.kind is .Unknown
+    assert huge.detail.lines().len() == 6
+    let one = explain("ERROR: ${std.text.repeat("x", 500000)}")
+    assert one.detail.len() < 400
+}
+
+test "only passing troubles are worth trying again" {
+    assert can_retry(.Network) && can_retry(.Busy) && can_retry(.Unknown)
+    let rest: Vec<FaultKind> = [
+        .SignIn, .AgeGate, .Region, .Private, .Gone, .NoFormat, .Outdated, .DiskFull, .NoFfmpeg, .Unsupported, .NotLive,
+    ]
+    for k in rest { assert !can_retry(k) }
+}

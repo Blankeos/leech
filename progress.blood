@@ -1,0 +1,295 @@
+/// Reads what yt-dlp and ffmpeg print while they work, and turns it into one steady progress figure.
+///
+/// yt-dlp is run with templates that make its progress lines easy to tell apart:
+/// `LEECH|status|done|total|estimate|speed|eta|fragment|fragments` for each step of a download,
+/// `LEECHPP|status|name` around each post-processing step and `LEECHFILE|path` for the finished file.
+namespace leech
+
+/// One step of one file's download. Zeroes mean "not known".
+@derive(Eq, Show)
+pub struct Tick {
+    /// `downloading`, `finished` or `error`.
+    status: str = ""
+    done: u64 = 0
+    /// The file's size, or yt-dlp's guess at it.
+    total: u64 = 0
+    /// Bytes a second.
+    speed: u64 = 0
+    eta_s: u64 = 0
+    /// Pieces fetched so far, for streams that come in pieces.
+    fragment: u64 = 0
+    fragments: u64 = 0
+}
+
+/// What one line of yt-dlp's output says.
+@derive(Eq, Show)
+pub enum Line {
+    Tick(Tick)
+    /// A post-processing step started or finished.
+    Post { status: str, name: str }
+    /// The finished file, after every step.
+    File { path: str }
+    /// Where a download is being written.
+    Dest { path: str }
+    /// The file was already there.
+    Already { path: str }
+    Warning { text: str }
+    Error { text: str }
+    Other
+}
+
+/// A number as yt-dlp prints it: `1234`, `1234.5`, `1.7e+07` or `NA`. Anything unreadable is 0.
+priv fn template_number(text: str) -> u64 {
+    let t: view str = std.text.trim_view(text)
+    if t.is_empty() || t.len() > 40 { return 0 }
+    let exact: Option<u64> = try { .Some(std.num.parse_u64(t)?) } catch {
+        std.Malformed { .. } => .None
+        std.Overflow { .. } => .None
+    }
+    if exact is .Some(n) { return n }
+    let first = t.byte(0)
+    if !std.text.is_ascii_digit(first) && first != '.' { return 0 }
+    whole(try { std.num.parse_f64(t)? } catch { std.Malformed { .. } => 0.0 })
+}
+
+priv fn line_after(line: str, prefix: str) -> Option<str> {
+    if !line.starts_with(prefix) { return .None }
+    .Some(std.text.trim(line[prefix.len()..]))
+}
+
+/// Says what one line of yt-dlp's output or errors is. Never traps, whatever the line holds.
+pub fn read_line(line: str) -> Line {
+    let text = std.text.trim(line)
+    if text.starts_with("LEECH|") {
+        let parts = text.split("|")
+        if parts.len() != 9 { return .Other }
+        let total = template_number(parts[3])
+        return .Tick(Tick {
+            status: parts[1].clone()
+            done: template_number(parts[2])
+            total: if total > 0 { total } else { template_number(parts[4]) }
+            speed: template_number(parts[5])
+            eta_s: template_number(parts[6])
+            fragment: template_number(parts[7])
+            fragments: template_number(parts[8])
+        })
+    }
+    if text.starts_with("LEECHPP|") {
+        let parts = text.split("|")
+        if parts.len() != 3 { return .Other }
+        return .Post { status: parts[1].clone(), name: parts[2].clone() }
+    }
+    if line_after(text, "LEECHFILE|") is .Some(path) {
+        return if path.is_empty() { .Other } else { .File { path } }
+    }
+    if line_after(text, "[download] Destination:") is .Some(path) {
+        return if path.is_empty() { .Other } else { .Dest { path } }
+    }
+    let already = " has already been downloaded"
+    if text.len() >= 11 + already.len() && text.starts_with("[download] ") && text.ends_with(already) {
+        let path = std.text.trim(text[11..text.len() - already.len()])
+        return if path.is_empty() { .Other } else { .Already { path } }
+    }
+    if line_after(text, "WARNING:") is .Some(rest) { return .Warning { text: rest } }
+    if line_after(text, "ERROR:") is .Some(rest) { return .Error { text: rest } }
+    .Other
+}
+
+/// The most a job shows before it is really finished.
+pub const ALMOST: f64 = 0.99
+
+/// Turns the ticks of every file a job fetches into one figure that only goes up.
+///
+/// yt-dlp fetches the picture, then the sound, then joins them, and counts each from 0 to 100%.
+/// The meter weighs each file by its size. A file it has not seen yet is guessed at an eighth of
+/// the one being fetched, which is about right for sound after picture. Whatever the guesses do,
+/// the figure never goes back and stays at 99% or less until the job says it is done.
+@derive(Eq, Show)
+pub struct Meter {
+    /// Small files fetched first, such as subtitles. They do not move the figure.
+    extras: u64 = 0
+    /// Picture and sound files expected.
+    media: u64 = 2
+    audio_only: bool = false
+    /// Files started so far, extras included.
+    started: u64 = 0
+    /// The file being fetched got its `finished` tick.
+    closed: bool = false
+    /// Bytes and weight of the media files already finished.
+    past_bytes: u64 = 0
+    past_weight: f64 = 0.0
+    now_done: u64 = 0
+    now_total: u64 = 0
+    now_fraction: f64 = 0.0
+    best: f64 = 0.0
+    speed: u64 = 0
+    eta_s: u64 = 0
+    /// The post-processing step under way, empty while downloading.
+    step: str = ""
+}
+
+/// A meter for the usual job: one picture file, then one sound file.
+pub fn Meter.new() -> Meter { Meter {} }
+
+/// A meter for a job whose files are known: `extras` small files first (subtitles), then `media`
+/// picture and sound files. `audio_only` when there is no picture at all.
+pub fn Meter.planned(extras: u64, media: u64, audio_only: bool) -> Meter {
+    Meter { extras, media: if media == 0 { 1 } else { media }, audio_only }
+}
+
+priv fn add_capped(a: u64, b: u64) -> u64 {
+    if a > 18446744073709551615 - b { 18446744073709551615 } else { a + b }
+}
+
+/// How much one file counts for: its size, or 1 when nobody knows.
+priv fn weight_of(total: u64, done: u64) -> f64 {
+    let bytes = if total > done { total } else { done }
+    if bytes == 0 { 1.0 } else { bytes.to_f64() }
+}
+
+priv fn Meter.in_extras(m: Meter) -> bool { m.started <= m.extras }
+
+/// Puts the file being fetched behind us, counted as whole.
+priv fn Meter.close_file(mut m: Meter) {
+    if m.started > 0 && !m.in_extras() {
+        m.past_bytes = add_capped(m.past_bytes, m.now_done)
+        m.past_weight += weight_of(m.now_total, m.now_done)
+    }
+    m.now_done = 0
+    m.now_total = 0
+    m.now_fraction = 0.0
+}
+
+/// Media files finished or under way.
+priv fn Meter.media_seen(m: Meter) -> u64 { if m.started > m.extras { m.started - m.extras } else { 0 } }
+
+priv fn Meter.overall(m: Meter) -> f64 {
+    if m.started == 0 || m.in_extras() { return 0.0 }
+    let now_weight = if m.closed { 0.0 } else { weight_of(m.now_total, m.now_done) }
+    let seen = m.media_seen()
+    let unseen = if m.media > seen { (m.media - seen).to_f64() } else { 0.0 }
+    let typical = if m.closed { m.past_weight } else { now_weight }
+    let all = m.past_weight + now_weight + unseen * typical / 8.0
+    if !(all > 0.0) { return 0.0 }
+    (m.past_weight + now_weight * m.now_fraction) / all
+}
+
+/// Takes the next tick and gives the job's progress over every file.
+pub fn Meter.take(mut m: Meter, t: Tick) -> Progress {
+    let dropped = t.done < m.now_done / 2
+    if m.started == 0 || m.closed || dropped {
+        if !m.closed { m.close_file() }
+        m.started += 1
+        m.closed = false
+    }
+    m.step = ""
+    m.now_done = t.done
+    m.now_total = if t.total > t.done { t.total } else { t.done }
+    m.now_fraction = if t.status == "finished" {
+        1.0
+    } else if t.fragments > 0 {
+        std.num.min(t.fragment, t.fragments).to_f64() / t.fragments.to_f64()
+    } else if t.total > 0 {
+        std.num.min(t.done, t.total).to_f64() / t.total.to_f64()
+    } else {
+        0.0
+    }
+    m.speed = t.speed
+    m.eta_s = t.eta_s
+    if t.status == "finished" {
+        m.close_file()
+        m.closed = true
+        m.eta_s = 0
+    }
+    m.progress()
+}
+
+/// The progress as it stands, without a new tick.
+pub fn Meter.progress(mut m: Meter) -> Progress {
+    let f = std.num.min(m.overall(), ALMOST)
+    if f > m.best { m.best = f }
+    let counted = !m.in_extras() && m.started > 0
+    Progress {
+        fraction: m.best
+        done_bytes: if counted { add_capped(m.past_bytes, m.now_done) } else { 0 }
+        total_bytes: if counted { add_capped(m.past_bytes, m.now_total) } else { 0 }
+        speed: m.speed
+        eta_s: m.eta_s
+    }
+}
+
+/// Notes a post-processing step (`Merger`, `ExtractAudio`, `EmbedThumbnail`...) so the label can
+/// name it. Once every expected file is in, the figure moves up to 99% and waits there.
+pub fn Meter.post(mut m: Meter, status: str, name: str) {
+    if status != "started" { return }
+    m.step = step_label(name)
+    m.speed = 0
+    m.eta_s = 0
+    if m.closed && m.media_seen() >= m.media { m.best = ALMOST }
+}
+
+/// A word or two for a yt-dlp post-processing step.
+priv fn step_label(name: str) -> str {
+    if name == "Merger" { return "merging" }
+    if name == "ExtractAudio" { return "extracting audio" }
+    if name.starts_with("Embed") || name == "Metadata" { return "embedding" }
+    if name == "VideoConvertor" || name == "VideoRemuxer" || name == "SubtitlesConvertor"
+        || name == "ThumbnailsConvertor" {
+        return "converting"
+    }
+    if name == "SponsorBlock" { return "checking sponsors" }
+    if name == "ModifyChapters" { return "cutting" }
+    if name == "SplitChapters" { return "splitting" }
+    if name.starts_with("Fixup") { return "fixing" }
+    "finishing"
+}
+
+/// A word or two for what is happening now: "video", "audio", "merging".
+pub fn Meter.label(m: Meter) -> str {
+    if !m.step.is_empty() { return m.step.clone() }
+    if m.started == 0 { return "starting" }
+    if m.in_extras() { return "subtitles" }
+    if m.audio_only { return "audio" }
+    if m.media_seen() == 2 && m.media >= 2 { "audio" } else { "video" }
+}
+
+/// Seconds from ffmpeg's `HH:MM:SS.micro` time, or `.None`.
+priv fn ffmpeg_clock(text: str) -> Option<f64> {
+    let parts = text.split(":")
+    if parts.len() != 3 { return .None }
+    let seconds: f64 = 0.0
+    for part in parts {
+        if part.is_empty() || !std.text.is_ascii_digit(part.byte(0)) { return .None }
+        let n = try { std.num.parse_f64(part)? } catch { std.Malformed { .. } => return .None }
+        seconds = seconds * 60.0 + n
+    }
+    .Some(seconds)
+}
+
+/// Reads one line of ffmpeg's `-progress pipe:1` output. Lines that carry the time written so far
+/// give how far a conversion of `duration_s` seconds is, from 0 to 1; `progress=end` gives 1;
+/// every other line, or an unknown duration, gives `.None`.
+pub fn ffmpeg_progress(line: str, duration_s: f64) -> Option<f64> {
+    let text = std.text.trim(line)
+    if text == "progress=end" { return .Some(1.0) }
+    if !(duration_s > 0.0) { return .None }
+    // ffmpeg's `out_time_ms` is in microseconds too, despite its name.
+    let micro = if text.starts_with("out_time_us=") { line_after(text, "out_time_us=") } else { line_after(text, "out_time_ms=") }
+    let seconds: f64 = if micro is .Some(value) {
+        if value.is_empty() || value.len() > 40 { return .None }
+        if value.starts_with("-") { 0.0 } else {
+            if !std.text.is_ascii_digit(value.byte(0)) { return .None }
+            (try { std.num.parse_f64(value)? } catch { std.Malformed { .. } => return .None }) / 1000000.0
+        }
+    } else if line_after(text, "out_time=") is .Some(value) {
+        if value.starts_with("-") { 0.0 } else {
+            let .Some(s) = ffmpeg_clock(value) else { return .None }
+            s
+        }
+    } else {
+        return .None
+    }
+    let f = seconds / duration_s
+    if !(f > 0.0) { return .Some(0.0) }
+    .Some(if f > 1.0 { 1.0 } else { f })
+}
