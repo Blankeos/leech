@@ -80,7 +80,7 @@ priv fn schemed(piece: str) -> Option<str> {
 
 /// `youtube.com/watch?v=abc` with `https://` added, if the token is a domain with a path:
 /// letters, digits, dots and dashes, a last part of two or more letters, then `/` and something.
-priv fn bare(token: str) -> Option<str> {
+priv fn bare_link(token: str) -> Option<str> {
     let start = std.text.skip_bytes(token, 0) { b => b == '(' || b == '[' || b == '{' || b == '*' || b == '_' }
     let end = trim_tail(token, start, token.len())
     if end <= start { return .None }
@@ -106,7 +106,7 @@ priv fn bare(token: str) -> Option<str> {
     .Some("https://${piece}")
 }
 
-priv fn keep(mut found: Vec<str>, mut seen: Set<str>, url: str) {
+priv fn keep_link(mut found: Vec<str>, mut seen: Set<str>, url: str) {
     if found.len() < MAX_LINKS && seen.insert(url.clone()) { found.push(url.clone()) }
 }
 
@@ -120,7 +120,7 @@ priv fn links_in(token: str, mut found: Vec<str>, mut seen: Set<str>) {
     }
     if starts.is_empty() {
         if !lower.contains("://") && token.len() <= MAX_LINK_BYTES {
-            if bare(token) is .Some(url) { keep(mut found, mut seen, url) }
+            if bare_link(token) is .Some(url) { keep_link(mut found, mut seen, url) }
         }
         return
     }
@@ -128,7 +128,7 @@ priv fn links_in(token: str, mut found: Vec<str>, mut seen: Set<str>) {
         let from = starts[i]
         let to = trim_tail(token, from, if i + 1 < starts.len() { starts[i + 1] } else { token.len() })
         if to - from > MAX_LINK_BYTES { continue }
-        if schemed(token[from..to]) is .Some(url) { keep(mut found, mut seen, url) }
+        if schemed(token[from..to]) is .Some(url) { keep_link(mut found, mut seen, url) }
     }
 }
 

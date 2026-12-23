@@ -33,7 +33,7 @@ LEECH|downloading|272412|NA|34868736.0|182472.76196104498|NA|1|64
 LEECH|downloading|580000|NA|30868736.0|182472.76196104498|37.5|32|64
 LEECH|finished|272412|272412|NA|629544.5944430884|NA|NA|NA"
 
-priv fn tick(status: str, done: u64, total: u64) -> Tick { Tick { status: status.clone(), done, total } }
+priv fn tick_of(status: str, done: u64, total: u64) -> Tick { Tick { status: status.clone(), done, total } }
 
 test "a progress line becomes a tick" {
     let line = read_line("LEECH|downloading|7168|223779|NA|2171996.1762751047|12|NA|NA")
@@ -45,7 +45,7 @@ test "the guess stands in when the size is not known" {
     assert line == .Tick(Tick {
         status: "downloading", done: 272412, total: 34868736, speed: 182472, fragment: 1, fragments: 64
     })
-    assert read_line("LEECH|downloading|5|100|999.0|NA|NA|NA|NA") == .Tick(tick("downloading", 5, 100))
+    assert read_line("LEECH|downloading|5|100|999.0|NA|NA|NA|NA") == .Tick(tick_of("downloading", 5, 100))
 }
 
 test "numbers in every shape are read without trapping" {
@@ -59,7 +59,7 @@ test "numbers in every shape are read without trapping" {
     ]
     for row in rows {
         let line = read_line("LEECH|downloading|${row.0}|NA|NA|NA|NA|NA|NA")
-        assert line == .Tick(tick("downloading", row.1, 0))
+        assert line == .Tick(tick_of("downloading", row.1, 0))
     }
 }
 
@@ -94,7 +94,7 @@ test "lines that are cut short, empty or junk are just other lines" {
 
 test "a very long line is read without trouble" {
     let long = std.text.repeat("9", 100000)
-    assert read_line("LEECH|downloading|${long}|NA|NA|NA|NA|NA|NA") == .Tick(tick("downloading", 0, 0))
+    assert read_line("LEECH|downloading|${long}|NA|NA|NA|NA|NA|NA") == .Tick(tick_of("downloading", 0, 0))
     assert read_line(long) == .Other
     assert read_line("ERROR: ${long}") == .Error { text: long.clone() }
     assert read_line(std.text.repeat("|", 5000)) == .Other
@@ -178,11 +178,11 @@ test "the figure never goes back, whatever the ticks do" {
     let m = Meter.new()
     let last: f64 = 0.0
     let rows: Vec<Tick> = [
-        tick("downloading", 50, 100), tick("downloading", 90, 100), tick("downloading", 10, 100000),
-        tick("downloading", 99999, 100000), tick("downloading", 5, 10), tick("finished", 10, 10),
-        tick("downloading", 0, 0), tick("downloading", 700, 0), tick("error", 0, 0), tick("", 18446744073709551615, 1),
-        tick("finished", 18446744073709551615, 18446744073709551615), tick("downloading", 1, 18446744073709551615),
-        tick("finished", 0, 0), tick("finished", 0, 0), tick("bogus", 3, 2),
+        tick_of("downloading", 50, 100), tick_of("downloading", 90, 100), tick_of("downloading", 10, 100000),
+        tick_of("downloading", 99999, 100000), tick_of("downloading", 5, 10), tick_of("finished", 10, 10),
+        tick_of("downloading", 0, 0), tick_of("downloading", 700, 0), tick_of("error", 0, 0), tick_of("", 18446744073709551615, 1),
+        tick_of("finished", 18446744073709551615, 18446744073709551615), tick_of("downloading", 1, 18446744073709551615),
+        tick_of("finished", 0, 0), tick_of("finished", 0, 0), tick_of("bogus", 3, 2),
     ]
     for t in rows {
         let p = m.take(t)
@@ -194,17 +194,17 @@ test "the figure never goes back, whatever the ticks do" {
 
 test "one file alone fills the whole bar" {
     let m = Meter.planned(0, 1, true)
-    assert m.take(tick("downloading", 50, 100)).fraction == 0.5
+    assert m.take(tick_of("downloading", 50, 100)).fraction == 0.5
     assert m.label() == "audio"
-    assert m.take(tick("downloading", 100, 100)).fraction == ALMOST
-    assert m.take(tick("finished", 100, 100)).fraction == ALMOST
+    assert m.take(tick_of("downloading", 100, 100)).fraction == ALMOST
+    assert m.take(tick_of("finished", 100, 100)).fraction == ALMOST
     m.post("started", "ExtractAudio")
     assert m.label() == "extracting audio"
 }
 
 test "a file of unknown size shows bytes but no figure" {
     let m = Meter.planned(0, 1, false)
-    let p = m.take(tick("downloading", 4096, 0))
+    let p = m.take(tick_of("downloading", 4096, 0))
     assert p.fraction == 0.0
     assert p.done_bytes == 4096
     assert p.total_bytes == 4096
@@ -212,25 +212,25 @@ test "a file of unknown size shows bytes but no figure" {
 
 test "subtitles come first and do not move the figure" {
     let m = Meter.planned(1, 2, false)
-    let p = m.take(tick("downloading", 900, 1000))
+    let p = m.take(tick_of("downloading", 900, 1000))
     assert p.fraction == 0.0 && p.done_bytes == 0
     assert m.label() == "subtitles"
-    assert m.take(tick("finished", 1000, 1000)).fraction == 0.0
-    let v = m.take(tick("downloading", 400, 800))
+    assert m.take(tick_of("finished", 1000, 1000)).fraction == 0.0
+    let v = m.take(tick_of("downloading", 400, 800))
     assert m.label() == "video"
     assert v.fraction > 0.4 && v.fraction < 0.5
     assert v.done_bytes == 400
-    let _ = m.take(tick("finished", 800, 800))
-    let _ = m.take(tick("downloading", 10, 100))
+    let _ = m.take(tick_of("finished", 800, 800))
+    let _ = m.take(tick_of("downloading", 10, 100))
     assert m.label() == "audio"
 }
 
 test "a small file after a big one barely holds the bar back" {
     let m = Meter.new()
-    let v = m.take(tick("downloading", 80000000, 80000000))
+    let v = m.take(tick_of("downloading", 80000000, 80000000))
     assert v.fraction > 0.88 && v.fraction < 0.89
-    let _ = m.take(tick("finished", 80000000, 80000000))
-    let a = m.take(tick("downloading", 1000000, 4000000))
+    let _ = m.take(tick_of("finished", 80000000, 80000000))
+    let a = m.take(tick_of("downloading", 1000000, 4000000))
     assert a.fraction > 0.96
     assert a.done_bytes == 81000000
     assert a.total_bytes == 84000000
@@ -238,9 +238,9 @@ test "a small file after a big one barely holds the bar back" {
 
 test "a new file is noticed even without a finished tick" {
     let m = Meter.new()
-    let _ = m.take(tick("downloading", 900, 1000))
+    let _ = m.take(tick_of("downloading", 900, 1000))
     assert m.label() == "video"
-    let p = m.take(tick("downloading", 10, 1000))
+    let p = m.take(tick_of("downloading", 10, 1000))
     assert m.label() == "audio"
     assert p.done_bytes == 910
 }
@@ -251,7 +251,7 @@ test "a step before the download does not fill the bar" {
     assert m.label() == "checking sponsors"
     assert m.progress().fraction == 0.0
     m.post("finished", "SponsorBlock")
-    let _ = m.take(tick("downloading", 1, 100))
+    let _ = m.take(tick_of("downloading", 1, 100))
     assert m.label() == "video"
     m.post("started", "Merger")
     assert m.progress().fraction < 0.5

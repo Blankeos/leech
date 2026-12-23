@@ -64,7 +64,7 @@ priv fn info_of(json: str) -> Info {
     }
 }
 
-priv fn refused(json: str) -> bool { read_info(json) is .Err(_) }
+priv fn is_refused(json: str) -> bool { read_info(json) is .Err(_) }
 
 test "a single video is read with its formats" {
     let info = info_of(SINGLE)
@@ -231,7 +231,7 @@ test "broken or hostile replies give a short message, never a trap" {
         "ERROR: [youtube] x: Video unavailable", "<html><body>503</body></html>", "\u{0}", "{\"a\": \"\u{0}\"}", "{'a': 1}",
         "{\"a\": NaN}", "{\"a\": Infinity}", "{\"a\": 1,}", "\u{feff}{}x",
     ]
-    for row in rows { std.test.assert_eq(row, refused(row), true) }
+    for row in rows { std.test.assert_eq(row, is_refused(row), true) }
     assert read_info("") == .Err("yt-dlp said nothing")
     assert read_info("{") == .Err("Unreadable reply from yt-dlp")
     assert read_info("[]") == .Err("Unexpected reply from yt-dlp")
@@ -239,10 +239,10 @@ test "broken or hostile replies give a short message, never a trap" {
 }
 
 test "deep nesting and huge replies are survived" {
-    assert refused(std.text.repeat("[", 100000))
-    assert refused(std.text.repeat("{\"a\":", 100000))
+    assert is_refused(std.text.repeat("[", 100000))
+    assert is_refused(std.text.repeat("{\"a\":", 100000))
     let deep = "{\"formats\": ${std.text.repeat("[", 5000)}${std.text.repeat("]", 5000)}}"
-    assert refused(deep) || info_of(deep) == Info {}
+    assert is_refused(deep) || info_of(deep) == Info {}
     let many = "{\"entries\": [${std.text.repeat("{\"url\": \"https://example.com/v\"},", 20000)}null]}"
     assert info_of(many).entries.len() == 20000
     let long = "{\"title\": \"${std.text.repeat("x", 300000)}\"}"

@@ -1,6 +1,6 @@
 namespace leech
 
-priv fn kind(output: str) -> FaultKind { explain(output).kind }
+priv fn kind_for(output: str) -> FaultKind { explain(output).kind }
 
 test "messages captured from yt-dlp 2026.12.12 get the right reason" {
     let rows: Vec<(str, FaultKind)> = [
@@ -13,7 +13,7 @@ test "messages captured from yt-dlp 2026.12.12 get the right reason" {
         ("ERROR: [vimeo] 1084537: The web client only works when logged-in. Use --cookies, --cookies-from-browser, --username and --password, --netrc-cmd, or --netrc (vimeo) to provide account credentials. See  https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp  for how to manually pass cookies", .SignIn),
         ("ERROR: [twitch:vod] 1: Video 1 does not exist", .Gone),
     ]
-    for row in rows { std.test.assert_eq(row.0, kind(row.0), row.1) }
+    for row in rows { std.test.assert_eq(row.0, kind_for(row.0), row.1) }
 }
 
 test "yt-dlp's other well-known messages get the right reason" {
@@ -59,7 +59,7 @@ test "yt-dlp's other well-known messages get the right reason" {
         ("ERROR: Something nobody has seen before", .Unknown),
         ("", .Unknown),
     ]
-    for row in rows { std.test.assert_eq(row.0, kind(row.0), row.1) }
+    for row in rows { std.test.assert_eq(row.0, kind_for(row.0), row.1) }
 }
 
 test "the error line decides, not the chatter around it" {
@@ -77,13 +77,13 @@ ERROR: [youtube] xxxxxxxxxxx: This video is unavailable"
 test "a missing format after a failed player read means yt-dlp is out of date" {
     let out = "WARNING: [youtube] abc: nsig extraction failed: Some formats may be missing
 ERROR: [youtube] abc: Requested format is not available. Use --list-formats for a list of available formats"
-    assert kind(out) is .Outdated
+    assert kind_for(out) is .Outdated
 }
 
 test "without an error line every line is evidence" {
-    assert kind("[download] Got error: The read operation timed out. Retrying (1/10)...") is .Network
-    assert kind("OSError: [Errno 28] No space left on device") is .DiskFull
-    assert kind("yt-dlp: error: no such option: --frobnicate") is .Unknown
+    assert kind_for("[download] Got error: The read operation timed out. Retrying (1/10)...") is .Network
+    assert kind_for("OSError: [Errno 28] No space left on device") is .DiskFull
+    assert kind_for("yt-dlp: error: no such option: --frobnicate") is .Unknown
     assert explain("yt-dlp: error: no such option: --frobnicate").hint == "yt-dlp: error: no such option: --frobnicate"
 }
 

@@ -80,7 +80,7 @@ priv fn clock_digits(text: str, mut at: u64) -> Option<u64> {
     if at == start { .None } else { .Some(n) }
 }
 
-priv fn skip_spaces(text: str, mut at: u64) {
+priv fn skip_blanks(text: str, mut at: u64) {
     while at < text.len() && (text.byte(at) == ' ' || text.byte(at) == '\t') { at += 1 }
 }
 
@@ -90,17 +90,17 @@ priv fn parse_colons(text: str) -> Option<u64> {
     let total: u64 = 0
     let parts: u64 = 0
     loop {
-        skip_spaces(text, mut at)
+        skip_blanks(text, mut at)
         let .Some(n) = clock_digits(text, mut at) else { return .None }
         if parts > 0 && n >= 60 { return .None }
         parts += 1
         total = total * 60 + n
-        skip_spaces(text, mut at)
+        skip_blanks(text, mut at)
         if at >= text.len() { return .Some(total) }
         if text.byte(at) == '.' && parts > 0 {
             at += 1
             if clock_digits(text, mut at) is .None { return .None }
-            skip_spaces(text, mut at)
+            skip_blanks(text, mut at)
             return if at >= text.len() { .Some(total) } else { .None }
         }
         if text.byte(at) != ':' || parts >= 3 { return .None }
@@ -116,10 +116,10 @@ priv fn parse_units(text: str) -> Option<u64> {
     // 3 = nothing read yet, then the rank of the last unit: 2 hours, 1 minutes, 0 seconds.
     let last: u64 = 3
     loop {
-        skip_spaces(lower, mut at)
+        skip_blanks(lower, mut at)
         if at >= lower.len() { return if last < 3 { .Some(total) } else { .None } }
         let .Some(n) = clock_digits(lower, mut at) else { return .None }
-        skip_spaces(lower, mut at)
+        skip_blanks(lower, mut at)
         let start = at
         while at < lower.len() && std.text.is_ascii_alpha(lower.byte(at)) { at += 1 }
         let word: view str = lower[start..at]

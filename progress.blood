@@ -52,7 +52,7 @@ priv fn template_number(text: str) -> u64 {
     whole(try { std.num.parse_f64(t)? } catch { std.Malformed { .. } => 0.0 })
 }
 
-priv fn after(line: str, prefix: str) -> Option<str> {
+priv fn line_after(line: str, prefix: str) -> Option<str> {
     if !line.starts_with(prefix) { return .None }
     .Some(std.text.trim(line[prefix.len()..]))
 }
@@ -79,10 +79,10 @@ pub fn read_line(line: str) -> Line {
         if parts.len() != 3 { return .Other }
         return .Post { status: parts[1].clone(), name: parts[2].clone() }
     }
-    if after(text, "LEECHFILE|") is .Some(path) {
+    if line_after(text, "LEECHFILE|") is .Some(path) {
         return if path.is_empty() { .Other } else { .File { path } }
     }
-    if after(text, "[download] Destination:") is .Some(path) {
+    if line_after(text, "[download] Destination:") is .Some(path) {
         return if path.is_empty() { .Other } else { .Dest { path } }
     }
     let already = " has already been downloaded"
@@ -90,8 +90,8 @@ pub fn read_line(line: str) -> Line {
         let path = std.text.trim(text[11..text.len() - already.len()])
         return if path.is_empty() { .Other } else { .Already { path } }
     }
-    if after(text, "WARNING:") is .Some(rest) { return .Warning { text: rest } }
-    if after(text, "ERROR:") is .Some(rest) { return .Error { text: rest } }
+    if line_after(text, "WARNING:") is .Some(rest) { return .Warning { text: rest } }
+    if line_after(text, "ERROR:") is .Some(rest) { return .Error { text: rest } }
     .Other
 }
 
@@ -137,7 +137,7 @@ pub fn Meter.planned(extras: u64, media: u64, audio_only: bool) -> Meter {
     Meter { extras, media: if media == 0 { 1 } else { media }, audio_only }
 }
 
-priv fn add_bytes(a: u64, b: u64) -> u64 {
+priv fn add_capped(a: u64, b: u64) -> u64 {
     if a > 18446744073709551615 - b { 18446744073709551615 } else { a + b }
 }
 
@@ -152,7 +152,7 @@ priv fn Meter.in_extras(m: Meter) -> bool { m.started <= m.extras }
 /// Puts the file being fetched behind us, counted as whole.
 priv fn Meter.close_file(mut m: Meter) {
     if m.started > 0 && !m.in_extras() {
-        m.past_bytes = add_bytes(m.past_bytes, m.now_done)
+        m.past_bytes = add_capped(m.past_bytes, m.now_done)
         m.past_weight += weight_of(m.now_total, m.now_done)
     }
     m.now_done = 0
@@ -211,8 +211,8 @@ pub fn Meter.progress(mut m: Meter) -> Progress {
     let counted = !m.in_extras() && m.started > 0
     Progress {
         fraction: m.best
-        done_bytes: if counted { add_bytes(m.past_bytes, m.now_done) } else { 0 }
-        total_bytes: if counted { add_bytes(m.past_bytes, m.now_total) } else { 0 }
+        done_bytes: if counted { add_capped(m.past_bytes, m.now_done) } else { 0 }
+        total_bytes: if counted { add_capped(m.past_bytes, m.now_total) } else { 0 }
         speed: m.speed
         eta_s: m.eta_s
     }
@@ -274,14 +274,14 @@ pub fn ffmpeg_progress(line: str, duration_s: f64) -> Option<f64> {
     if text == "progress=end" { return .Some(1.0) }
     if !(duration_s > 0.0) { return .None }
     // ffmpeg's `out_time_ms` is in microseconds too, despite its name.
-    let micro = if text.starts_with("out_time_us=") { after(text, "out_time_us=") } else { after(text, "out_time_ms=") }
+    let micro = if text.starts_with("out_time_us=") { line_after(text, "out_time_us=") } else { line_after(text, "out_time_ms=") }
     let seconds: f64 = if micro is .Some(value) {
         if value.is_empty() || value.len() > 40 { return .None }
         if value.starts_with("-") { 0.0 } else {
             if !std.text.is_ascii_digit(value.byte(0)) { return .None }
             (try { std.num.parse_f64(value)? } catch { std.Malformed { .. } => return .None }) / 1000000.0
         }
-    } else if after(text, "out_time=") is .Some(value) {
+    } else if line_after(text, "out_time=") is .Some(value) {
         if value.starts_with("-") { 0.0 } else {
             let .Some(s) = ffmpeg_clock(value) else { return .None }
             s

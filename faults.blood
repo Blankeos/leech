@@ -1,7 +1,7 @@
 /// Turns what yt-dlp wrote when it failed into a reason a person can act on.
 namespace leech
 
-priv fn has_any(text: str, needles: Vec<str>) -> bool {
+priv fn says_any(text: str, needles: Vec<str>) -> bool {
     for needle in needles {
         if text.contains(needle) { return true }
     }
@@ -11,34 +11,34 @@ priv fn has_any(text: str, needles: Vec<str>) -> bool {
 /// Picks the reason from the error text, already lowercased. The order matters: the specific
 /// reasons come before the general ones they can be mistaken for.
 priv fn kind_of(e: str) -> FaultKind {
-    if has_any(e, ["ffmpeg not found", "ffmpeg is not installed", "ffmpeg could not be found", "ffprobe not found"]) {
+    if says_any(e, ["ffmpeg not found", "ffmpeg is not installed", "ffmpeg could not be found", "ffprobe not found"]) {
         return .NoFfmpeg
     }
-    if has_any(e, ["no space left on device", "errno 28", "disk quota exceeded"]) { return .DiskFull }
-    if has_any(e, ["http error 429", "too many requests", "rate-limited", "rate limited", "rate limit exceeded"]) {
+    if says_any(e, ["no space left on device", "errno 28", "disk quota exceeded"]) { return .DiskFull }
+    if says_any(e, ["http error 429", "too many requests", "rate-limited", "rate limited", "rate limit exceeded"]) {
         return .Busy
     }
-    if has_any(e, [
+    if says_any(e, [
         "this live event will begin in", "premieres in", "premiere will begin", "has not started", "is not currently live",
         "is offline",
     ]) {
         return .NotLive
     }
-    if has_any(e, [
+    if says_any(e, [
         "age-restricted", "age restricted", "confirm your age", "verify your age", "inappropriate for some users",
         "age verification", "age-gated",
     ]) {
         return .AgeGate
     }
-    if has_any(e, ["private video", "video is private", "is private", "this is a private"]) { return .Private }
-    if has_any(e, [
+    if says_any(e, ["private video", "video is private", "is private", "this is a private"]) { return .Private }
+    if says_any(e, [
         "in your country", "from your location", "in your region", "in your location", "geo restrict", "geo-restrict",
         "geo-block", "geoblock", "georestrict", "not available in the ",
     ]) {
         return .Region
     }
-    if has_any(e, ["drm protected", "drm protection", "drm-protected"]) { return .Unsupported }
-    if has_any(e, [
+    if says_any(e, ["drm protected", "drm protection", "drm-protected"]) { return .Unsupported }
+    if says_any(e, [
         "not a bot", "sign in", "signed in", "log in", "logged in", "logged-in", "login required", "login cookies",
         "members-only", "members only", "join this channel", "channel's members", "--cookies", "account credentials",
         "registered users", "requires authentication", "authentication required", "subscribers only",
@@ -46,9 +46,9 @@ priv fn kind_of(e: str) -> FaultKind {
     ]) {
         return .SignIn
     }
-    if has_any(e, ["requested format is not available", "requested format not available"]) { return .NoFormat }
-    if has_any(e, ["unsupported url", "is not a valid url", "no suitable extractor"]) { return .Unsupported }
-    if has_any(e, [
+    if says_any(e, ["requested format is not available", "requested format not available"]) { return .NoFormat }
+    if says_any(e, ["unsupported url", "is not a valid url", "no suitable extractor"]) { return .Unsupported }
+    if says_any(e, [
         "failed to resolve", "name resolution", "name or service not known", "nodename nor servname", "getaddrinfo",
         "timed out", "timeout", "connection reset", "connection refused", "connection aborted", "connection broken",
         "network is unreachable", "no route to host", "unable to connect", "remote end closed", "urlopen error",
@@ -57,7 +57,7 @@ priv fn kind_of(e: str) -> FaultKind {
     ]) {
         return .Network
     }
-    if has_any(e, [
+    if says_any(e, [
         "video unavailable", "video is unavailable", "is unavailable", "not available", "has been removed",
         "was removed", "been deleted", "was deleted", "does not exist", "doesn't exist", "no longer available",
         "has been terminated", "account has been suspended", "http error 404", "http error 410", "not found",
@@ -65,7 +65,7 @@ priv fn kind_of(e: str) -> FaultKind {
     ]) {
         return .Gone
     }
-    if has_any(e, [
+    if says_any(e, [
         "unable to extract", "failed to extract", "extraction failed", "please report this issue", "http error 403",
         "no video formats found", "failed to parse json", "unable to decrypt", "latest version",
     ]) {
@@ -74,7 +74,7 @@ priv fn kind_of(e: str) -> FaultKind {
     .Unknown
 }
 
-priv fn is_drm(e: str) -> bool { has_any(e, ["drm protected", "drm protection", "drm-protected"]) }
+priv fn is_drm(e: str) -> bool { says_any(e, ["drm protected", "drm protection", "drm-protected"]) }
 
 /// The title and the hint for a reason. The hint for `.Unknown` is written from the error itself.
 priv fn words_for(kind: FaultKind) -> (str, str) {
