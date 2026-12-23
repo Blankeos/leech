@@ -97,6 +97,9 @@ priv fn serve(mut app: App, sh: ui.Window, mut dirty: Dirty) -> bool needs { ui.
             // The engine takes these on its next turn.
             .Stop(_) | .Look(_) => app.todo.push(t.clone())
             .PickFolder(_) => {}
+            .ImportPresets => {}
+            .ExportPresets(_) => {}
+            .GetTool => {}
             .Cue(_) => {}
             .Tell(_, _) => {}
         }

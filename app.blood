@@ -40,6 +40,9 @@ pub enum Todo {
     Cue(u64)
     /// Read the clipboard and add its links.
     Paste
+    ImportPresets
+    ExportPresets(str)
+    GetTool
     /// Tell the person, outside the window: a title and a line.
     Tell(str, str)
     Quit
@@ -52,6 +55,14 @@ pub enum Msg {
     Pasted(str)
     /// Add a name token to the file name.
     Token(str)
+    PresetEdit(u64), PresetName(str), PresetDone, PresetUp(u64), PresetDown(u64), PresetDelete(u64)
+    PresetsImport, PresetsExport, PresetsReset
+    /// Presets read from a file the person chose.
+    PresetsRead(str)
+    ListTick(u64), ListAll(bool), ListAdd
+    PastReveal(u64), PastAgain(u64), PastClear
+    GetTool, GetFfmpeg, Welcome
+    Next, Prev, Toggle, Drop, Shift(bool), ToggleAll, TweakSelected
     TakeClip
     DropClip
     Menu(str)
@@ -108,6 +119,12 @@ pub struct App {
     calm: bool = false
     image: ui.ImageId = ui.ImageId.none()
     thumbs: Map<u64, ui.ImageId> = Map.new()
+    /// The preset being renamed in Settings, and the name as typed.
+    editing: u64 = 9999
+    name_text: str = ""
+    ytdlp_version: str = ""
+    tool_note: str = ""
+    setup: Setup = Setup {}
     /// Where the helper programs are, for showing the command a download runs.
     tools: Tools = Tools { ytdlp: "yt-dlp", ffmpeg_dir: "" }
     /// A playlist that was pasted and is being picked from.
@@ -337,6 +354,105 @@ pub fn App.press(mut a: App, msg: Msg) {
         }
         .CloseTweak => { a.drawer = false; a.menu = "" }
         .Knob(k) => turn(mut a, k)
+        .PresetEdit(i) => if i < a.presets.len() { a.editing = i; a.name_text = a.presets[i].name.clone() }
+        .PresetName(s) => a.name_text = s.clone()
+        .PresetDone => {
+            if preset_rename(mut a.presets, a.editing, a.name_text) {
+                if a.editing == a.settings.preset && !a.tweaked { a.draft.name = a.presets[a.editing].name.clone() }
+                a.todo.push(.SavePresets)
+            }
+            a.editing = 9999
+        }
+        .PresetUp(i) => if i > 0 && i < a.presets.len() {
+            preset_move(mut a.presets, i, i - 1)
+            a.settings.preset = chosen_after_move(a.settings.preset, i, i - 1, a.presets.len())
+            a.todo.push(.SavePresets); a.todo.push(.SaveSettings)
+        }
+        .PresetDown(i) => if i + 1 < a.presets.len() {
+            preset_move(mut a.presets, i, i + 1)
+            a.settings.preset = chosen_after_move(a.settings.preset, i, i + 1, a.presets.len())
+            a.todo.push(.SavePresets); a.todo.push(.SaveSettings)
+        }
+        .PresetDelete(i) => {
+            if a.presets.len() <= 1 { say(mut a, "Keep at least one preset") }
+            else if preset_remove(mut a.presets, i) {
+                let was = a.settings.preset
+                a.settings.preset = chosen_after_remove(was, i, a.presets.len())
+                if was == i && !a.tweaked { a.draft = a.presets[a.settings.preset].clone() }
+                a.editing = 9999
+                a.todo.push(.SavePresets); a.todo.push(.SaveSettings)
+            }
+        }
+        .PresetsImport => a.todo.push(.ImportPresets)
+        .PresetsExport => a.todo.push(.ExportPresets(presets_export(a.presets)))
+        .PresetsRead(text) => {
+            match presets_import(text) {
+                .Ok(list) => {
+                    let n = list.len()
+                    for r in list {
+                        let fresh = r.clone()
+                        fresh.name = fresh_name(a.presets, r.name)
+                        let _ = preset_add(mut a.presets, fresh)
+                    }
+                    a.todo.push(.SavePresets)
+                    say(mut a, "Added ${count(n, "preset", "presets")}")
+                }
+                .Err(why) => say(mut a, why)
+            }
+        }
+        .PresetsReset => {
+            for r in presets() {
+                if !(a.presets.any { p => p.name == r.name }) { let _ = preset_add(mut a.presets, r) }
+            }
+            a.todo.push(.SavePresets)
+        }
+        .ListTick(i) => if i < a.list_ticks.len() { a.list_ticks[i] = !a.list_ticks[i] }
+        .ListAll(on) => for i in 0..a.list_ticks.len() { a.list_ticks[i] = on }
+        .ListAdd => { let _ = a.take_list() }
+        .PastReveal(i) => if i < a.history.len() { a.todo.push(.Reveal(a.history[i].path.clone())) }
+        .PastAgain(i) => if i < a.history.len() {
+            let link = a.history[i].url.clone()
+            if a.take_links(link) > 0 { a.sheet = .None } else { say(mut a, "Already in the queue") }
+        }
+        .PastClear => { a.history = []; a.todo.push(.SaveHistory) }
+        .GetTool => a.todo.push(.GetTool)
+        .GetFfmpeg => a.todo.push(.Open("https://formulae.brew.sh/formula/ffmpeg"))
+        .Welcome => { a.sheet = .None; a.screen = .Welcome; a.setup.step = 0 }
+        .Next | .Prev => {
+            if a.q.jobs.is_empty() { return }
+            let at = a.q.find(a.selected)
+            let last = a.q.jobs.len() - 1
+            let to = if at is .Some(i) {
+                if msg is .Next { if i < last { i + 1 } else { last } } else { if i > 0 { i - 1 } else { 0 } }
+            } else { if msg is .Next { 0 } else { last } }
+            a.selected = a.q.jobs[to].id
+        }
+        .Toggle => {
+            if a.q.job(a.selected) is .Some(j) {
+                match j.stage {
+                    .Paused => a.press(.Resume(j.id))
+                    .Queued | .Downloading | .Converting => a.press(.Pause(j.id))
+                    .Ready => a.press(.Go(j.id))
+                    .Failed | .Cancelled => a.press(.Retry(j.id))
+                    _ => {}
+                }
+            }
+        }
+        .Drop => {
+            if a.q.job(a.selected) is .Some(j) {
+                let id = j.id
+                a.press(.Next)
+                if a.selected == id { a.press(.Prev) }
+                if j.stage is .Done | .Failed | .Cancelled { a.press(.Remove(id)) } else { a.press(.Cancel(id)) }
+                if a.selected == id { a.selected = 0 }
+            }
+        }
+        .Shift(up) => if a.selected != 0 { if up { a.press(.Up(a.selected)) } else { a.press(.Down(a.selected)) } }
+        .ToggleAll => {
+            let t = a.q.tally()
+            if t.active + t.queued > 0 { a.press(.PauseAll) } else { a.press(.ResumeAll) }
+        }
+        .TweakSelected => if a.drawer { a.press(.CloseTweak) } else { a.press(.Tweak(if a.q.find(a.selected) is .Some(_) { a.selected } else { 0 })) }
         .SavePreset => {
             let r = a.aimed()
             r.name = fresh_name(a.presets, r.name)

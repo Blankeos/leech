@@ -178,11 +178,25 @@ impl ui.App<Msg> for App {
         v.key(.Escape, ui.Mods {}, Msg.Back)
         v.key(.Char { ch: 118 }, ui.Mods { cmd: true }, Msg.Paste)
         v.key(.Char { ch: 44 }, ui.Mods { cmd: true }, Msg.Show(.Settings))
+        v.key(.Enter, ui.Mods { cmd: true }, Msg.GoAll)
+        v.key(.Char { ch: 111 }, ui.Mods { cmd: true }, Msg.TweakSelected)
+        v.key(.Char { ch: 121 }, ui.Mods { cmd: true }, Msg.Show(.History))
+        v.key(.Char { ch: 47 }, ui.Mods { cmd: true }, Msg.Show(.Keys))
+        v.key(.Char { ch: 46 }, ui.Mods { cmd: true }, Msg.ToggleAll)
+        v.key(.Char { ch: 114 }, ui.Mods { cmd: true }, Msg.RetryFailed)
+        v.key(.Char { ch: 107 }, ui.Mods { cmd: true }, Msg.ClearDone)
+        v.key(.Backspace, ui.Mods { cmd: true }, Msg.Drop)
+        v.key(.Down, ui.Mods {}, Msg.Next)
+        v.key(.Up, ui.Mods {}, Msg.Prev)
+        v.key(.Down, ui.Mods { opt: true }, Msg.Shift(false))
+        v.key(.Up, ui.Mods { opt: true }, Msg.Shift(true))
+        v.key(.Space, ui.Mods {}, Msg.Toggle)
         v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(tint(NIGHT, 1.0)), clip_children: true }) }) { mut v =>
             v.image("liquid", ui.Size { w: a.w, h: a.h }, a.image)
             v.decorative()
             v.col("face", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: TOP, right: 0.0, bottom: 0.0 }, gap: 14.0 }) { mut v =>
                 bar(mut v, a)
+                if a.clip.len() > 0 { clip_offer(mut v, a) }
                 if a.q.jobs.is_empty() {
                     empty(mut v)
                 } else {
@@ -196,6 +210,14 @@ impl ui.App<Msg> for App {
                 foot(mut v, a)
             }
             if a.drawer { drawer(mut v, a) }
+            if a.toast.len() > 0 { toast(mut v, a) }
+            match a.sheet {
+                .Settings => settings_sheet(mut v, a)
+                .History => history_sheet(mut v, a)
+                .Keys => keys_sheet(mut v, a)
+                .Playlist => playlist_sheet(mut v, a)
+                .None => {}
+            }
             if a.menu == "preset" {
                 let x = a.w - SIDE - 32.0 - 4.0 - 32.0 - 10.0 - PRESET_W - 64.0
                 popup(mut v, "presets", x, TOP + 6.0 + 32.0 + 6.0, PRESET_W + 64.0, Msg.Menu("preset")) { mut v =>

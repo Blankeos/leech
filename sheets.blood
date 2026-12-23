@@ -1,0 +1,287 @@
+/// The panels that come up over the queue: settings, history, shortcuts and the playlist picker.
+namespace leech
+
+pub const SHEET_W: f32 = 540.0
+
+/// A centred panel on a dimmed window. A click outside sends `Back`.
+priv fn sheet(mut v: ui.View<Msg>, a: App, title: str, note: str) {
+    v.stack("sheet", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.srgb(6, 2, 3, 0.62)) }) })
+        v.on_click(Msg.Back)
+        v.decorative()
+        let top: f32 = 44.0
+        let side = ((a.w - SHEET_W) * 0.5).max(12.0)
+        v.col("frame", ui.Box { h: .Fill, pad: ui.Insets { left: side, top, right: side, bottom: 28.0 } }) { mut v =>
+            let panel = ui.Style {
+                bg: .Some(ui.Color.srgb(24, 10, 13, 1.0)), border_w: 1.0, border: .Some(tint(BONE, 0.07)), radius: 16.0, squircle: true,
+                shadow_blur: 50.0, shadow_dy: 18.0, shadow_alpha: 0.7, blocks_input: true, overlay: true, clip_children: true,
+            }
+            v.col("panel", ui.Box { h: .Fill, style: v.style(panel) }) { mut v =>
+                v.row("head", ui.Box { h: .Fixed { pt: 56.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 22.0, top: 0.0, right: 14.0, bottom: 0.0 } }) { mut v =>
+                    v.col("text", ui.Box { gap: 1.0 }) { mut v =>
+                        words_fill(mut v, "title", title, 16.0, ui.FACE_SEMIBOLD, ink())
+                        if note.len() > 0 { words_fill(mut v, "note", note, 11.5, ui.FACE_REGULAR, faint()) }
+                    }
+                    round(mut v, "close", "Close", "xmark", 28.0, .Quiet, Msg.Back)
+                }
+                hairline(mut v, "rule")
+                match a.sheet {
+                    .Settings => settings_body(mut v, a)
+                    .History => history_body(mut v, a)
+                    .Keys => keys_body(mut v)
+                    .Playlist => playlist_body(mut v, a)
+                    .None => {}
+                }
+            }
+        }
+    }
+}
+
+priv fn part(mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { gap: 10.0 }) { mut v =>
+        heading(mut v, "title", title)
+        body(mut v)
+    }
+}
+
+priv const LANES: [u64; 6] = [1, 2, 3, 4, 6, 8]
+
+priv fn folder_row(mut v: ui.View<Msg>, a: App) {
+    v.row("folder", ui.Box { min_h: 36.0, align: .Center, gap: 12.0 }) { mut v =>
+        v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+            words_fill(mut v, "name", "Save downloads to", 13.0, ui.FACE_MEDIUM, ink())
+            let f = face(11.5, ui.FACE_REGULAR)
+            let shown = fit(mut v, a.settings.folder, f, SHEET_W - 200.0)
+            words_fill(mut v, "path", shown, 11.5, ui.FACE_REGULAR, faint())
+        }
+        press(mut v, "choose", "Choose…", .Ghost, 30.0, Msg.Pick(.Downloads))
+    }
+}
+
+priv fn lanes_row(mut v: ui.View<Msg>, a: App) {
+    v.col("lanes", ui.Box { gap: 6.0 }) { mut v =>
+        words(mut v, "name", "Downloads at once", 13.0, ui.FACE_MEDIUM, ink())
+        let on = spot(LANES, a.settings.lanes, 99)
+        choices(mut v, "pick", ["1", "2", "3", "4", "6", "8"], on) { i => Msg.Pref(.Lanes(LANES[i])) }
+    }
+}
+
+priv fn tool_row(mut v: ui.View<Msg>, key: str, name: str, state: str, good: bool, action: str, move msg: Msg) {
+    v.row(key, ui.Box { min_h: 36.0, align: .Center, gap: 12.0 }) { mut v =>
+        glyph(mut v, "mark", if good { "checkmark.circle.fill" } else { "exclamationmark.circle.fill" }, 15.0, if good { tint(BONE, 0.55) } else { tint(AMBER, 1.0) })
+        v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+            words_fill(mut v, "name", name, 13.0, ui.FACE_MEDIUM, ink())
+            words_fill(mut v, "state", state, 11.5, ui.FACE_REGULAR, faint())
+        }
+        if action.len() > 0 { press(mut v, "act", action, .Ghost, 30.0, move msg) }
+    }
+}
+
+priv fn preset_row(mut v: ui.View<Msg>, a: App, i: u64) {
+    let p = a.presets[i]
+    v.row_ix(i, ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, gap: 4.0 }) { mut v =>
+        if a.editing == i {
+            v.field("name", "Name", a.name_text, ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: v.style(input_style()) }) { move s => Msg.PresetName(s) }
+            press(mut v, "done", "Done", .Ghost, 28.0, Msg.PresetDone)
+        } else {
+            v.col("text", ui.Box { gap: 1.0 }) { mut v =>
+                words_fill(mut v, "name", p.name, 13.0, ui.FACE_MEDIUM, ink())
+                words_fill(mut v, "what", blurb(p), 11.5, ui.FACE_REGULAR, faint())
+            }
+            round(mut v, "rename", "Rename ${p.name}", "pencil", 28.0, .Quiet, Msg.PresetEdit(i))
+            round(mut v, "up", "Move ${p.name} up", "chevron.up", 28.0, .Quiet, Msg.PresetUp(i))
+            round(mut v, "down", "Move ${p.name} down", "chevron.down", 28.0, .Quiet, Msg.PresetDown(i))
+            round(mut v, "delete", "Delete ${p.name}", "trash", 28.0, .Quiet, Msg.PresetDelete(i))
+        }
+    }
+}
+
+priv fn preset_buttons(mut v: ui.View<Msg>) {
+    v.row("buttons", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        press(mut v, "import", "Import…", .Ghost, 30.0, Msg.PresetsImport)
+        press(mut v, "export", "Export…", .Ghost, 30.0, Msg.PresetsExport)
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        press(mut v, "reset", "Bring back the built-in ones", .Quiet, 30.0, Msg.PresetsReset)
+    }
+}
+
+priv fn links_row(mut v: ui.View<Msg>) {
+    v.row("links", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        press(mut v, "history", "History", .Ghost, 30.0, Msg.Show(.History))
+        press(mut v, "keys", "Keyboard shortcuts", .Ghost, 30.0, Msg.Show(.Keys))
+        press(mut v, "welcome", "Show the welcome again", .Quiet, 30.0, Msg.Welcome)
+    }
+}
+
+pub fn settings_sheet(mut v: ui.View<Msg>, a: App) {
+    sheet(mut v, a, "Settings", "")
+}
+
+priv fn settings_body(mut v: ui.View<Msg>, a: App) {
+    v.scroll("body", ui.Box { h: .Fill, gap: 26.0, pad: ui.Insets { left: 22.0, top: 18.0, right: 22.0, bottom: 22.0 } }) { mut v =>
+        part(mut v, "downloads", "DOWNLOADS") { mut v =>
+            folder_row(mut v, a)
+            lanes_row(mut v, a)
+            switch_row(mut v, "instant", "Start as soon as a link lands", "Off lets you look before it downloads.", a.settings.instant, Msg.Pref(.Instant))
+            switch_row(mut v, "reveal", "Show each finished file in Finder", "", a.settings.reveal, Msg.Pref(.Reveal))
+        }
+        part(mut v, "tell", "WHEN ONE FINISHES") { mut v =>
+            switch_row(mut v, "notify", "Notification", "", a.settings.notify, Msg.Pref(.Notify))
+            switch_row(mut v, "sound", "Sound", "", a.settings.sound, Msg.Pref(.Sound))
+            switch_row(mut v, "history", "Keep a history", "The last 500 downloads, on this Mac only.", a.settings.keep_history, Msg.Pref(.History))
+        }
+        part(mut v, "tools", "HELPERS") { mut v =>
+            let have = a.tools.ytdlp.len() > 0
+            let state = if a.setup.busy() { a.setup.line() } else if !have { "Missing. Leech cannot download without it." } else if a.ytdlp_version.len() > 0 { "Version ${a.ytdlp_version}${a.tool_note}" } else { "Ready" }
+            tool_row(mut v, "ytdlp", "yt-dlp", state, have, if a.setup.busy() { "" } else if have { "Check for update" } else { "Get it" }, Msg.GetTool)
+            let ff = a.tools.ffmpeg_dir.len() > 0
+            tool_row(mut v, "ffmpeg", "ffmpeg", if ff { "Found in ${a.tools.ffmpeg_dir}" } else { "Missing. Needed to merge, convert and trim." }, ff, if ff { "" } else { "How to get it" }, Msg.GetFfmpeg)
+            switch_row(mut v, "auto", "Keep yt-dlp up to date", "Sites change often. Checked once a day.", a.settings.auto_update, Msg.Pref(.AutoUpdate))
+        }
+        part(mut v, "presets", "PRESETS") { mut v =>
+            for i in 0..a.presets.len() { preset_row(mut v, a, i) }
+            preset_buttons(mut v)
+        }
+        links_row(mut v)
+    }
+}
+
+priv fn past_row(mut v: ui.View<Msg>, a: App, i: u64, width: f32) {
+    let p = a.history[i]
+    v.row_ix(i, ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 4.0 }) { mut v =>
+        v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+            let f = face(13.0, ui.FACE_MEDIUM)
+            let shown = fit(mut v, if p.title.len() > 0 { p.title } else { p.url }, f, width)
+            words_fill(mut v, "name", shown, 13.0, ui.FACE_MEDIUM, ink())
+            let ago = if a.today > p.when && p.when > 0 { since(a.today - p.when) } else { "" }
+            let bits: Vec<str> = []
+            if p.preset.len() > 0 { bits.push(p.preset.clone()) }
+            if p.bytes > 0 { bits.push(size(p.bytes)) }
+            if ago.len() > 0 { bits.push(ago) }
+            words_fill(mut v, "what", std.text.join(bits, " · "), 11.5, ui.FACE_REGULAR, faint())
+        }
+        round(mut v, "show", "Show in Finder", "magnifyingglass", 28.0, .Quiet, Msg.PastReveal(i))
+        round(mut v, "again", "Download again", "arrow.down.circle", 28.0, .Quiet, Msg.PastAgain(i))
+    }
+}
+
+/// How long ago, in a couple of words.
+pub fn since(seconds: u64) -> str {
+    if seconds < 90 { return "just now" }
+    if seconds < 3600 { return "${seconds / 60} min ago" }
+    if seconds < 86400 { return count(seconds / 3600, "hour ago", "hours ago") }
+    count(seconds / 86400, "day ago", "days ago")
+}
+
+pub fn history_sheet(mut v: ui.View<Msg>, a: App) {
+    sheet(mut v, a, "History", count(a.history.len(), "download", "downloads"))
+}
+
+priv fn history_body(mut v: ui.View<Msg>, a: App) {
+    if a.history.is_empty() {
+        v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+            words(mut v, "title", "Nothing yet", 15.0, ui.FACE_SEMIBOLD, ink())
+            words(mut v, "hint", "Finished downloads are listed here.", 12.0, ui.FACE_REGULAR, dim())
+        }
+    } else {
+        v.scroll("body", ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets { left: 22.0, top: 10.0, right: 14.0, bottom: 10.0 } }) { mut v =>
+            for i in 0..std.num.min<u64>(a.history.len(), 200) { past_row(mut v, a, i, SHEET_W - 130.0) }
+        }
+        hairline(mut v, "rule2")
+        v.row("foot", ui.Box { h: .Fixed { pt: 52.0 }, align: .Center, pad: ui.Insets.xy(22.0, 0.0) }) { mut v =>
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            press(mut v, "clear", "Clear history", .Quiet, 30.0, Msg.PastClear)
+        }
+    }
+}
+
+priv fn key_row(mut v: ui.View<Msg>, i: u64, keys: str, what: str) {
+    v.row_ix(i, ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 12.0 }) { mut v =>
+        words_fill(mut v, "what", what, 13.0, ui.FACE_REGULAR, ink())
+        chip(mut v, "keys", keys, ink(), tint(BONE, 0.05))
+    }
+}
+
+pub fn keys_sheet(mut v: ui.View<Msg>, a: App) {
+    sheet(mut v, a, "Keyboard shortcuts", "")
+}
+
+priv fn keys_body(mut v: ui.View<Msg>) {
+    v.scroll("body", ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets { left: 22.0, top: 12.0, right: 22.0, bottom: 16.0 } }) { mut v =>
+        let all: Vec<(str, str)> = [
+            ("⌘V", "Add the links on the clipboard"),
+            ("⌘↩", "Download everything that is ready"),
+            ("⌘O", "Options for new links, or the selected download"),
+            ("↑ ↓", "Select a download"),
+            ("Space", "Pause or resume the selected download"),
+            ("⌘⌫", "Cancel or remove the selected download"),
+            ("⌥↑ ⌥↓", "Move the selected download up or down"),
+            ("⌘.", "Pause or resume everything"),
+            ("⌘R", "Retry what failed"),
+            ("⌘K", "Clear finished downloads"),
+            ("⌘Y", "History"),
+            ("⌘,", "Settings"),
+            ("⌘/", "This list"),
+            ("Esc", "Close what is open"),
+        ]
+        for i in 0..all.len() { key_row(mut v, i, all[i].0, all[i].1) }
+    }
+}
+
+priv fn entry_row(mut v: ui.View<Msg>, a: App, i: u64, width: f32) {
+    let e = a.list_items[i]
+    let on = a.list_ticks[i]
+    let plate = ui.Style { radius: 8.0, pad: ui.Insets.xy(8.0, 0.0), hover_bg: .Some(tint(BONE, 0.03)) }
+    v.row_ix(i, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 10.0, style: v.style(plate) }) { mut v =>
+        v.on_click(Msg.ListTick(i))
+        v.describe_switch(on)
+        glyph(mut v, "tick", if on { "checkmark.circle.fill" } else { "circle" }, 16.0, if on { tint(EMBER, 1.0) } else { faint() })
+        let f = face(13.0, ui.FACE_REGULAR)
+        let name = if e.title.len() > 0 { e.title.clone() } else { e.url.clone() }
+        let shown = fit(mut v, "${i + 1}. ${name}", f, width)
+        words_fill(mut v, "name", shown, 13.0, ui.FACE_REGULAR, if on { ink() } else { dim() })
+        if e.duration_s > 0 { words(mut v, "length", clock(e.duration_s), 12.0, ui.FACE_REGULAR, faint()) }
+    }
+}
+
+pub fn playlist_sheet(mut v: ui.View<Msg>, a: App) {
+    sheet(mut v, a, if a.list_title.len() > 0 { clip(a.list_title, 48) } else { "Playlist" }, "${count(a.list_items.len(), "video", "videos")} · ${a.list_recipe.name}")
+}
+
+priv fn playlist_body(mut v: ui.View<Msg>, a: App) {
+    let ticked = a.list_ticks.count { t => t }
+    v.scroll("body", ui.Box { h: .Fill, gap: 1.0, pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 10.0 } }) { mut v =>
+        for i in 0..a.list_items.len() { entry_row(mut v, a, i, SHEET_W - 150.0) }
+    }
+    hairline(mut v, "rule2")
+    v.row("foot", ui.Box { h: .Fixed { pt: 56.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(22.0, 0.0) }) { mut v =>
+        press(mut v, "all", "All", .Quiet, 30.0, Msg.ListAll(true))
+        press(mut v, "none", "None", .Quiet, 30.0, Msg.ListAll(false))
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        press(mut v, "add", if ticked == 0 { "Pick some" } else { "Add ${ticked}" }, .Bone, 34.0, Msg.ListAdd)
+    }
+}
+
+/// A short message that floats above the pool and goes away by itself.
+pub fn toast(mut v: ui.View<Msg>, a: App) {
+    v.col("toast", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: FOOT + 10.0 }, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.decorative()
+        let st = ui.Style { font: face(12.5, ui.FACE_MEDIUM), color: .Some(ink()), bg: .Some(ui.Color.srgb(40, 16, 20, 1.0)), border_w: 1.0, border: .Some(tint(BONE, 0.09)), radius: 15.0, overlay: true, pad: ui.Insets.xy(14.0, 7.0), shadow_blur: 20.0, shadow_dy: 6.0, shadow_alpha: 0.5 }
+        v.text_box("text", a.toast, .Hug, .Hug, v.style(st))
+    }
+}
+
+/// The offer to take a link that is on the clipboard.
+pub fn clip_offer(mut v: ui.View<Msg>, a: App) {
+    let st = ui.Style { bg: .Some(tint(BONE, 0.03)), border_w: 1.0, border: .Some(tint(BONE, 0.06)), radius: 12.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 6.0, bottom: 0.0 } }
+    v.row("offer", ui.Box { pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
+        v.row("card", ui.Box { h: .Fixed { pt: 40.0 }, align: .Center, gap: 8.0, style: v.style(st) }) { mut v =>
+            glyph(mut v, "sign", "doc.on.clipboard", 14.0, dim())
+            let f = face(12.5, ui.FACE_REGULAR)
+            let shown = fit(mut v, a.clip, f, a.w - 2.0 * SIDE - 250.0)
+            words_fill(mut v, "link", shown, 12.5, ui.FACE_REGULAR, dim())
+            press(mut v, "take", "Add this link", .Ghost, 28.0, Msg.TakeClip)
+            round(mut v, "drop", "No thanks", "xmark", 26.0, .Quiet, Msg.DropClip)
+        }
+    }
+}

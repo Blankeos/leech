@@ -32,7 +32,7 @@ priv fn group(mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>
 }
 
 /// Where `x` is in `list`, or `absent`.
-priv fn spot<T: std.Eq>(list: [T], x: T, absent: u64) -> u64 {
+pub fn spot<T: std.Eq>(list: [T], x: T, absent: u64) -> u64 {
     for i in 0..list.len() { if list[i] == x { return i } }
     absent
 }

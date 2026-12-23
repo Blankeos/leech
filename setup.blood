@@ -1,0 +1,49 @@
+/// Getting the helper programs: finding them, fetching yt-dlp, checking it, keeping it fresh.
+namespace leech
+
+/// Where the fetch of yt-dlp is.
+@derive(Copy, Eq, Show)
+pub enum Phase { Idle, Asking, Sums, Fetching, Checking, Unpacking, Warming, Done, Failed }
+
+pub struct Setup {
+    /// Which page of the welcome is showing.
+    step: u64 = 0
+    phase: Phase = .Idle
+    done_bytes: u64 = 0
+    total_bytes: u64 = 0
+    /// What went wrong, in plain words, with a way out.
+    trouble: str = ""
+    /// The newest version, once asked.
+    latest: str = ""
+}
+
+pub fn Setup.busy(s: Setup) -> bool { !(s.phase is .Idle | .Done | .Failed) }
+
+/// One line for what is happening.
+pub fn Setup.line(s: Setup) -> str {
+    match s.phase {
+        .Idle => ""
+        .Asking => "Looking for the newest version"
+        .Sums => "Getting its checksum"
+        .Fetching => if s.total_bytes > 0 { "Downloading · ${size(s.done_bytes)} of ${size(s.total_bytes)}" } else { "Downloading" }
+        .Checking => "Checking the download"
+        .Unpacking => "Unpacking"
+        .Warming => "Starting it once, this takes a moment"
+        .Done => "Ready"
+        .Failed => s.trouble.clone()
+    }
+}
+
+/// How far along, 0 to 1.
+pub fn Setup.fraction(s: Setup) -> f64 {
+    match s.phase {
+        .Idle | .Failed => 0.0
+        .Asking => 0.02
+        .Sums => 0.05
+        .Fetching => 0.06 + 0.74 * (if s.total_bytes > 0 { s.done_bytes.to_f64() / s.total_bytes.to_f64() } else { 0.0 })
+        .Checking => 0.82
+        .Unpacking => 0.86
+        .Warming => 0.92
+        .Done => 1.0
+    }
+}

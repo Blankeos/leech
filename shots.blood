@@ -56,7 +56,7 @@ pub fn shots(dir: str) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu } {
     let sh = ui.Window.open(WIDTH, HEIGHT, "Leech", .Dark, ui.SurfaceMode.Headless {})
     if !sh.is_open() { return 2 }
     defer sh.close()
-    let scene = ui.Scene.open<Msg>(2048, WIDTH, HEIGHT)
+    let scene = ui.Scene.open<Msg>(4096, WIDTH, HEIGHT)
     let sim = Sim.new()
     let a = demo()
     if !snap(mut sh, liquid, mut scene, a, mut sim, "${dir}/queue.png") { return 5 }
@@ -66,6 +66,35 @@ pub fn shots(dir: str) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu } {
     a.press(.Tweak(0))
     if !snap(mut sh, liquid, mut scene, a, mut sim, "${dir}/options.png") { return 5 }
     a.press(.CloseTweak)
+    a.clip = "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+    a.toast = "Command copied"
+    if !snap(mut sh, liquid, mut scene, a, mut sim, "${dir}/offer.png") { return 5 }
+    a.clip = ""
+    a.toast = ""
+    a.today = 1798070400
+    a.history = [
+        Past { title: "Big Buck Bunny", url: "https://example.com/1", path: "/Users/you/Movies/Leech/Big Buck Bunny.mp4", preset: "Best quality", when: 1798070000, bytes: 184000000 },
+        Past { title: "Drum break loop 92 bpm", url: "https://example.com/2", path: "", preset: "Audio WAV", when: 1798060000, bytes: 5400000 },
+        Past { title: "Lens test chart, 60 fps", url: "https://example.com/3", path: "", preset: "1080p MP4", when: 1797900000, bytes: 96000000 },
+    ]
+    a.tools = Tools { ytdlp: "/x/yt-dlp", ffmpeg_dir: "/opt/homebrew/bin" }
+    a.ytdlp_version = "2026.12.12"
+    a.sheet = .Settings
+    if !snap(mut sh, liquid, mut scene, a, mut sim, "${dir}/settings.png") { return 5 }
+    a.sheet = .History
+    if !snap(mut sh, liquid, mut scene, a, mut sim, "${dir}/history.png") { return 5 }
+    a.sheet = .Keys
+    if !snap(mut sh, liquid, mut scene, a, mut sim, "${dir}/keys.png") { return 5 }
+    a.list_title = "Camera basics for editors"
+    a.list_recipe = a.draft.clone()
+    let names: Vec<str> = ["Exposure in ten minutes", "Why shutter angle matters", "Log footage, explained", "White balance without tears", "Lenses: focal length and feel", "Frame rates for slow motion", "Audio sync the easy way", "Proxies and when to use them", "Export settings that hold up"]
+    for i in 0..9u64 {
+        a.list_items.push(Entry { url: "https://example.com/p${i}", title: names[i].clone(), duration_s: 400 + i * 73 })
+        a.list_ticks.push(i != 3 && i != 6)
+    }
+    a.sheet = .Playlist
+    if !snap(mut sh, liquid, mut scene, a, mut sim, "${dir}/playlist.png") { return 5 }
+    a.sheet = .None
     let b = App.new(Settings { folder: "/Users/you/Movies/Leech" }, presets(), Queue.new(3))
     b.image = ui.ImageId.external(SLOT)
     let sim2 = Sim.new()
