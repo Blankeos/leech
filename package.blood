@@ -7,7 +7,7 @@ Package {
     ffi: Ffi {
         symbols: ["leech_*"]
         macos: Link {
-            c_sources: ["mac/liquid.m", "mac/desk.m", "mac/proc.m"]
+            c_sources: ["mac/liquid.m", "mac/desk.m", "mac/proc.m", "mac/net.m", "mac/shell.m"]
             c_flags: ["-fobjc-arc", "-Wall", "-Wextra", "-Werror"]
             frameworks: ["AppKit", "AVFAudio", "Metal", "UserNotifications"]
         }

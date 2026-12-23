@@ -77,8 +77,31 @@ pub fn find_runtime(support: str, home: str) -> str needs { std.sys.Fs } {
 /// What has changed on disk-worthy state since the last save.
 priv struct Dirty { settings: bool = false, presets: bool = false, queue: bool = false, history: bool = false, since: u64 = 0 }
 
+/// What the loop remembers between turns about the Mac around it.
+priv struct Host {
+    support: str
+    /// Start the app proper once yt-dlp has arrived.
+    start_after: bool = false
+    clip_count: u64 = 0
+    clip_seen: str = ""
+    /// Thumbnails being fetched: job id and handle.
+    thumbs: Vec<(u64, u64)> = []
+    thumb_tried: Set<u64> = Set.new()
+    dock: f64 = -1.0
+    awake: bool = false
+    asked_update: bool = false
+}
+
+priv fn text_from(mut out: Vec<u8>, n: u64) -> str { std.text.from_utf8_lossy(out.view_of()[0..n]) }
+
+priv fn choose_folder(start: str) -> str needs { Shell } {
+    let out: Vec<u8> = Vec.filled(2048, 0u8)
+    let n = { let into: [u8] = out.slice_mut(0, 2048); Shell.pick_folder(start, mut into) }
+    text_from(mut out, n)
+}
+
 /// Carries out what the app state asked for. Returns false when it asked to quit.
-priv fn serve(mut app: App, sh: ui.Window, mut dirty: Dirty) -> bool needs { ui.WindowHost, Desk } {
+priv fn serve(mut app: App, mut sh: ui.Window, mut dirty: Dirty, mut host: Host, mut installer: Installer, mut engine: Engine) -> bool needs { ui.WindowHost, Desk, Shell, Net, std.sys.Fs } {
     let todo = std.mem.take(mut app.todo)
     let go_on = true
     for t in todo {
@@ -97,13 +120,40 @@ priv fn serve(mut app: App, sh: ui.Window, mut dirty: Dirty) -> bool needs { ui.
             .Quit => go_on = false
             // The engine takes these on its next turn.
             .Stop(_) | .Look(_) => app.todo.push(t.clone())
-            .PickFolder(_) => {}
-            .ImportPresets => {}
-            .Recheck => {}
-            .ExportPresets(_) => {}
-            .GetTool => {}
-            .Cue(_) => {}
-            .Tell(_, _) => {}
+            .PickFolder(_) => {
+                let path = choose_folder(app.settings.folder)
+                if path.len() > 0 { app.press(.Pref(.Folder(path))) }
+            }
+            .ImportPresets => {
+                let out: Vec<u8> = Vec.filled(2048, 0u8)
+                let n = { let into: [u8] = out.slice_mut(0, 2048); Shell.pick_file("json", mut into) }
+                if n > 0 {
+                    let text = try { std.sys.Fs.read_text(text_from(mut out, n))? } catch {
+                        std.sys.IoError { .. } => ""
+                        std.Malformed { .. } => ""
+                    }
+                    app.press(.PresetsRead(text))
+                }
+            }
+            .ExportPresets(text) => {
+                let out: Vec<u8> = Vec.filled(2048, 0u8)
+                let n = { let into: [u8] = out.slice_mut(0, 2048); Shell.save_file("Leech presets.json", mut into) }
+                if n > 0 {
+                    try { std.sys.Fs.write_atomic(text_from(mut out, n), text)? } catch { std.sys.IoError { .. } => () }
+                }
+            }
+            .GetTool => {
+                let own = own_ytdlp(host.support)
+                installer.begin(mut app.setup, app.tools.ytdlp == own)
+                if app.screen is .Welcome { host.start_after = true }
+            }
+            .Recheck => {
+                let tools = find_tools(host.support)
+                app.tools = tools.clone()
+                engine.tools = tools
+            }
+            .Cue(which) => if app.settings.sound && !app.calm_sound { Shell.sound(which, 0.0) }
+            .Tell(title, body) => Shell.notify(title, body)
         }
     }
     go_on
@@ -117,25 +167,89 @@ priv fn save(support: str, app: App, mut dirty: Dirty) needs { std.sys.Fs } {
     dirty = Dirty { since: app.now }
 }
 
-priv fn run(links: Vec<str>, leave: bool, home: str) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Proc, std.sys.Fs, std.sys.Clock } {
+/// Fetches the pictures of the rows, a few at a time, and hands them to the window.
+priv fn thumbs(mut app: App, mut sh: ui.Window, mut host: Host) -> bool needs { ui.WindowHost, Net } {
+    let changed = false
+    for j in app.q.jobs {
+        if host.thumbs.len() >= 4 { break }
+        if j.thumb.len() == 0 || host.thumb_tried.contains(j.id) { continue }
+        let _ = host.thumb_tried.insert(j.id)
+        let h = Net.thumb_start(j.thumb, THUMB_W, THUMB_H)
+        if h != 0 { host.thumbs.push((j.id, h)) }
+    }
+    let waiting: Vec<(u64, u64)> = []
+    for pair in host.thumbs {
+        let st = Net.thumb_status(pair.1)
+        if st < 0 { waiting.push(pair); continue }
+        if st == 0 {
+            let size = THUMB_W * THUMB_H * 4
+            let px: Vec<u8> = Vec.filled(size, 0u8)
+            let n = { let into: [u8] = px.slice_mut(0, size); Net.thumb_read(pair.1, mut into) }
+            if n == size {
+                app.thumbs.insert(pair.0, sh.upload_image(px.view_of(), THUMB_W, THUMB_H))
+                changed = true
+            }
+        }
+        Net.thumb_free(pair.1)
+    }
+    host.thumbs = waiting
+    changed
+}
+
+pub const THUMB_W: u64 = 160
+pub const THUMB_H: u64 = 90
+
+/// Offers a link that has just been copied somewhere else.
+priv fn watch_clipboard(mut app: App, sh: ui.Window, mut host: Host) -> bool needs { ui.WindowHost, Desk } {
+    let count = Desk.clipboard_count()
+    if count == host.clip_count { return false }
+    let first = host.clip_count == 0
+    host.clip_count = count
+    let text = sh.clipboard_read() ?? ""
+    if text.len() > 4096 { return false }
+    let links = find_urls(text)
+    if links.len() != 1 { return false }
+    let link = links[0].clone()
+    if link == host.clip_seen { return false }
+    host.clip_seen = link.clone()
+    // What was on the clipboard before the app opened is old news, unless the queue is empty.
+    if first && !app.q.jobs.is_empty() { return false }
+    if (app.q.jobs.any { j => j.url == link }) { return false }
+    if !(app.screen is .Main) { return false }
+    app.clip = link
+    true
+}
+
+priv fn run(links: Vec<str>, leave: bool, home: str) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Proc, Net, Shell, std.sys.Fs, std.sys.Clock } {
     let .Some(liquid) = Liquid.open() else { return 3 }
-    let sh = ui.Window.open(WIDTH, HEIGHT, "Leech", .Dark, ui.SurfaceMode.Standard { min_w_pt: 720.0, min_h_pt: 480.0 })
+    let sh = ui.Window.open(WIDTH, HEIGHT, "Leech", .Dark, ui.SurfaceMode.Standard { min_w_pt: 760.0, min_h_pt: 520.0 })
     if !sh.is_open() { return 2 }
     defer sh.close()
     Desk.window_setup()
+    Shell.menu_setup()
+    Shell.drop_setup()
+    Shell.notify_setup()
 
     let support = if home.len() > 0 { home.clone() } else { place(SUPPORT) }
     let saved = load(support)
     let settings = saved.settings.clone()
-    if settings.folder.len() == 0 { settings.folder = place(DOWNLOADS) }
+    let movies = std.path.join(place(MOVIES), "Leech")
+    if settings.folder.len() == 0 { settings.folder = movies.clone() }
     let q = saved.queue.clone()
     q.restore()
     let list = if saved.presets.is_empty() { presets() } else { saved.presets.clone() }
     let app = App.new(move settings, move list, move q)
     app.history = saved.history.clone()
     app.image = ui.ImageId.external(SLOT)
+    app.downloads = place(DOWNLOADS)
+    app.movies = movies
+    app.tools = find_tools(support)
+    if !app.settings.onboarded && !leave { app.screen = .Welcome }
     for j in app.q.jobs { if j.stage is .Looking { app.todo.push(.Look(j.id)) } }
-    let engine = Engine.new(find_tools(support), find_runtime(support, place(HOME)))
+    let engine = Engine.new(app.tools.clone(), find_runtime(support, place(HOME)))
+    let installer = Installer.new(support)
+    if app.tools.ytdlp.len() > 0 { installer.ask(mut app.setup, app.tools.ytdlp) }
+    let host = Host { support: support.clone() }
     let dirty = Dirty {}
     let sim = Sim.new()
     let scene = ui.Scene.open<Msg>(4096, WIDTH, HEIGHT)
@@ -147,7 +261,6 @@ priv fn run(links: Vec<str>, leave: bool, home: str) -> u8 needs { ui.WindowHost
     let text = ui.OutlineText {}
     let last = Gpu.now()
     let next = last
-    let code: u8 = 0
     loop {
         let now = Gpu.now()
         let wait: u64 = if next > now { (next - now + 500000) / 1000000 } else { 0 }
@@ -165,14 +278,54 @@ priv fn run(links: Vec<str>, leave: bool, home: str) -> u8 needs { ui.WindowHost
             let e = events.get(i)
             if !sh.route_event(e, mut scene, mut app) { open = false }
         }
-        if !open || scene.quit { break }
+        if !open || scene.quit || Shell.quitting() != 0 { break }
+
+        // What arrived from outside the window.
+        let asked = Shell.menu_take()
+        if asked == 1 { app.press(.Show(.Settings)); touched = true }
+        let dropped: Vec<u8> = Vec.filled(8192, 0u8)
+        let got = { let into: [u8] = dropped.slice_mut(0, 8192); Shell.drop_take(mut into) }
+        if got > 0 { app.press(.Pasted(text_from(mut dropped, got))); touched = true }
+        if watch_clipboard(mut app, sh, mut host) { touched = true }
+
         let drops = app.todo.count { t => t is .Cue(c) && c == CUE_DROP }
-        if !serve(mut app, sh, mut dirty) { break }
+        if !serve(mut app, mut sh, mut dirty, mut host, mut installer, mut engine) { break }
         if engine.pump(mut app) { touched = true }
-        if !serve(mut app, sh, mut dirty) { break }
+        if !serve(mut app, mut sh, mut dirty, mut host, mut installer, mut engine) { break }
+
+        // yt-dlp arriving, or being asked its version.
+        let was = app.setup.phase
+        if installer.turn(mut app.setup) { touched = true }
+        if app.setup.phase is .Done && !(was is .Done) {
+            let tools = find_tools(support)
+            app.tools = tools.clone()
+            engine.tools = tools
+            if app.setup.latest == "same" { app.tool_note = " · up to date" } else {
+                app.ytdlp_version = app.setup.latest.clone()
+                app.tool_note = ""
+            }
+            app.setup.phase = .Idle
+            if host.start_after { host.start_after = false; app.press(.Begin) }
+        }
+        // Once a day, and only when nothing is running, see whether yt-dlp has moved on.
+        if !host.asked_update && app.settings.auto_update && app.screen is .Main && !engine.busy() && !app.setup.busy() && app.today > app.settings.checked + 86400 && app.tools.ytdlp == own_ytdlp(support) {
+            host.asked_update = true
+            app.settings.checked = app.today
+            dirty.settings = true
+            installer.begin(mut app.setup, true)
+        }
+        if thumbs(mut app, mut sh, mut host) { touched = true }
+
         if (dirty.settings || dirty.presets || dirty.queue || dirty.history) && now > dirty.since + SECOND { save(support, app, mut dirty) }
         if app.toast.len() > 0 && now > app.toast_until { app.toast = ""; touched = true }
         if leave && app.q.is_idle() && !engine.busy() { break }
+
+        // The Dock shows how far along the whole queue is, and the Mac stays awake while it runs.
+        let tally = app.q.tally()
+        let running = tally.active > 0
+        let dock: f64 = if running { (tally.fraction * 50.0).floor() / 50.0 } else { -1.0 }
+        if dock != host.dock { host.dock = dock; Shell.dock_progress(dock) }
+        if running != host.awake { host.awake = running; Shell.awake(if running { 1 } else { 0 }) }
 
         let size = scene.vp()
         app.w = size.w
@@ -183,8 +336,9 @@ priv fn run(links: Vec<str>, leave: bool, home: str) -> u8 needs { ui.WindowHost
         last = now
         for _ in 0..drops { sim.feed() }
         let moving = sim.step(app.q, dt, app.calm)
-        // Child processes are read twenty times a second, seen or not.
-        let idle = if engine.busy() { SECOND / 20 } else { SECOND / 4 }
+        // Child processes and fetches are read twenty times a second, seen or not.
+        let working = engine.busy() || app.setup.busy() || host.thumbs.len() > 0
+        let idle = if working { SECOND / 20 } else { SECOND / 4 }
         if Desk.window_visible() == 0 {
             next = now + idle
             continue
@@ -204,10 +358,12 @@ priv fn run(links: Vec<str>, leave: bool, home: str) -> u8 needs { ui.WindowHost
         next = if moving { now + if sim.is_slow() { 33000000 } else { 16400000 } } else { now + idle }
     }
     engine.stop_all()
-    let _ = serve(mut app, sh, mut dirty)
+    Shell.awake(0)
+    Shell.dock_progress(-1.0)
+    let _ = serve(mut app, mut sh, mut dirty, mut host, mut installer, mut engine)
     save(support, app, mut dirty)
     let _ = save_queue(support, app.q)
-    code
+    0
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
@@ -226,7 +382,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
         else if a == "--home" && i + 1 < args.len() { home = args[i + 1].clone() }
         else if looks_like_url(a) { links.push(a) }
     }
-    let code = provide { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Proc } { run(links, leave, home) }
+    let code = provide { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Proc, Net, Shell } { run(links, leave, home) }
     if code != 0 { std.sys.Stdio.eprintln("leech: this Mac could not open a Metal window (${code})") }
     code
 }

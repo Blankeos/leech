@@ -130,6 +130,8 @@ pub struct App {
     movies: str = ""
     /// Show the first-download steps in the empty window.
     first: bool = false
+    /// No sounds, whatever the setting says: used when trying things from the command line.
+    calm_sound: bool = false
     ytdlp_version: str = ""
     tool_note: str = ""
     setup: Setup = Setup {}

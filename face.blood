@@ -57,7 +57,7 @@ priv fn thumb(mut v: ui.View<Msg>, a: App, j: Job) {
     let st = ui.Style { bg: .Some(tint(BONE, 0.03)), radius: 8.0, clip_children: true }
     v.stack("thumb", ui.Box { w: .Fixed { pt: 80.0 }, h: .Fixed { pt: 45.0 }, style: v.style(st) }) { mut v =>
         if a.thumbs.get_view(j.id) is .Some(image) {
-            v.image("picture", ui.Size { w: 80.0, h: 45.0 }, image)
+            v.image("picture", ui.Size { w: 80.0, h: 45.0 }, image.clone())
             v.decorative()
         } else {
             v.col("blank", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>

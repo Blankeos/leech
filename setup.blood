@@ -240,3 +240,16 @@ pub fn Installer.turn(mut i: Installer, mut s: Setup) -> bool needs { Net, Proc,
         _ => false
     }
 }
+
+/// Asks an installed yt-dlp which version it is. The answer lands in `latest`.
+pub fn Installer.ask(mut i: Installer, mut s: Setup, program: str) needs { Proc } {
+    if s.busy() { return }
+    let args: Vec<u8> = []
+    for word in [program.clone(), "--version"] {
+        for b in std.bytes.of_str(word) { args.push(b) }
+        args.push(0u8)
+    }
+    i.version = []
+    i.proc = Proc.start(args.view_of())
+    if i.proc != 0 { s.phase = .Warming }
+}
