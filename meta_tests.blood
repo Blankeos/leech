@@ -1,0 +1,251 @@
+namespace leech
+
+/// A single YouTube video, as yt-dlp 2026.12.12 described it, trimmed to a few formats.
+priv const SINGLE: str = "{\"id\": \"jNQXAC9IVRw\", \"title\": \"Me at the zoo\",
+\"thumbnail\": \"https://i.ytimg.com/vi/jNQXAC9IVRw/hqdefault.jpg\", \"duration\": 19,
+\"webpage_url\": \"https://www.youtube.com/watch?v=jNQXAC9IVRw\", \"live_status\": \"not_live\",
+\"uploader\": \"jawed\", \"extractor_key\": \"Youtube\", \"is_live\": false, \"filesize_approx\": 475961,
+\"_type\": \"video\", \"playlist\": null, \"formats\": [{\"format_id\": \"sb0\", \"ext\": \"mhtml\", \"height\": 90,
+\"fps\": 0.5263157894736842, \"vcodec\": \"none\", \"acodec\": \"none\"}, {\"format_id\": \"233\", \"ext\": \"mp4\",
+\"vcodec\": \"none\"}, {\"format_id\": \"140\", \"ext\": \"m4a\", \"height\": null, \"fps\": null,
+\"vcodec\": \"none\", \"acodec\": \"mp4a.40.2\", \"dynamic_range\": null, \"filesize\": 309288},
+{\"format_id\": \"160\", \"ext\": \"mp4\", \"height\": 144, \"fps\": 15, \"vcodec\": \"avc1.4D400B\",
+\"acodec\": \"none\", \"dynamic_range\": \"SDR\", \"filesize\": 195278}, {\"format_id\": \"395\", \"ext\": \"mp4\",
+\"height\": 240, \"fps\": 15, \"vcodec\": \"av01.0.00M.08.0.110.05.01.06.0\", \"acodec\": \"none\",
+\"dynamic_range\": \"SDR\", \"filesize\": 223779}], \"subtitles\": {\"en\": [{\"ext\": \"vtt\"}],
+\"de\": [{\"ext\": \"vtt\"}]}, \"automatic_captions\": {\"en\": [{\"ext\": \"vtt\"}], \"de\": [{\"ext\": \"vtt\"}]},
+\"chapters\": [{\"start_time\": 0, \"title\": \"Intro\"}, {\"start_time\": 5, \"title\": \"The cool thing\"},
+{\"start_time\": 17, \"title\": \"End\"}]}"
+
+/// A YouTube playlist read with --flat-playlist, trimmed to its first two entries.
+priv const PLAYLIST: str = "{\"id\": \"PLzH6n4zXuckpfMu_4Ff8E7Z1behQks5ba\", \"title\": \"Data Analysis with Dr Mike Pound\",
+\"uploader\": \"Computerphile\", \"_type\": \"playlist\", \"extractor_key\": \"YoutubeTab\",
+\"webpage_url\": \"https://www.youtube.com/playlist?list=PLzH6n4zXuckpfMu_4Ff8E7Z1behQks5ba\",
+\"thumbnails\": [{\"url\": \"https://i.ytimg.com/vi/NxYEzbbpk-4/hq138.jpg\", \"height\": 138,
+\"width\": 246}, {\"url\": \"https://i.ytimg.com/vi/NxYEzbbpk-4/hq188.jpg\", \"height\": 188,
+\"width\": 336}], \"entries\": [{\"title\": \"Data Analysis - Computerphile\", \"duration\": 53,
+\"uploader\": \"Computerphile\", \"ie_key\": \"Youtube\", \"id\": \"NxYEzbbpk-4\", \"_type\": \"url\",
+\"url\": \"https://www.youtube.com/watch?v=NxYEzbbpk-4\",
+\"thumbnails\": [{\"url\": \"https://i.ytimg.com/vi/NxYEzbbpk-4/hq138.jpg\", \"height\": 138,
+\"width\": 246}, {\"url\": \"https://i.ytimg.com/vi/NxYEzbbpk-4/hq188.jpg\", \"height\": 188,
+\"width\": 336}]}, {\"title\": \"Data Analysis 0: Introduction to Data Analysis - Computerphile\",
+\"duration\": 848, \"uploader\": \"Computerphile\", \"ie_key\": \"Youtube\", \"id\": \"8GIbOJtUw8w\",
+\"_type\": \"url\", \"url\": \"https://www.youtube.com/watch?v=8GIbOJtUw8w\",
+\"thumbnails\": [{\"url\": \"https://i.ytimg.com/vi/8GIbOJtUw8w/hq138.jpg\", \"height\": 138,
+\"width\": 246}, {\"url\": \"https://i.ytimg.com/vi/8GIbOJtUw8w/hq188.jpg\", \"height\": 188,
+\"width\": 336}]}]}"
+
+/// An archive.org film: fractional duration, and formats that name no codecs.
+priv const ARCHIVE: str = "{\"id\": \"BigBuckBunny_124\", \"title\": \"Big Buck Bunny\", \"uploader\": \"jake@archive.org\",
+\"webpage_url\": \"https://archive.org/details/BigBuckBunny_124\",
+\"thumbnail\": \"https://archive.org/download/BigBuckBunny_124/thumb_000585.jpg\", \"duration\": 596.46,
+\"extractor_key\": \"ArchiveOrg\", \"filesize\": 332243668, \"_type\": \"video\", \"subtitles\": {},
+\"formats\": [{\"format_id\": \"0\", \"ext\": \"ogv\", \"height\": 300, \"dynamic_range\": \"SDR\",
+\"filesize\": 46935223, \"format\": \"Ogg Video\"}, {\"format_id\": \"1\", \"ext\": \"mp4\", \"height\": 360,
+\"dynamic_range\": \"SDR\", \"filesize\": 61878609, \"format\": \"h.264\"}, {\"format_id\": \"2\", \"ext\": \"avi\",
+\"height\": 720, \"dynamic_range\": \"SDR\", \"filesize\": 332243668, \"format\": \"Cinepack\"}]}"
+
+/// A Wikimedia Commons video: a negative size estimate, and no thumbnail.
+priv const COMMONS: str = "{\"id\": \"40108642\", \"title\": \"Big Buck Bunny 4K\", \"uploader\": \"Matanya\",
+\"webpage_url\": \"https://commons.wikimedia.org/wiki/File:Big_Buck_Bunny_4K.webm\",
+\"duration\": 634.553, \"extractor_key\": \"Wikimedia\", \"filesize\": 2964839055, \"_type\": \"video\",
+\"formats\": [{\"format_id\": \"0\", \"ext\": \"webm\", \"height\": 240, \"vcodec\": \"vp9\", \"acodec\": \"opus\",
+\"dynamic_range\": \"SDR\", \"filesize_approx\": 30379224}, {\"format_id\": \"1\", \"ext\": \"mov\",
+\"height\": 360, \"vcodec\": \"mp4v\", \"acodec\": \"none\", \"dynamic_range\": \"SDR\",
+\"filesize_approx\": 129766088}, {\"format_id\": \"3\", \"ext\": \"m3u8\", \"height\": 1080,
+\"dynamic_range\": \"SDR\", \"filesize_approx\": -79319}, {\"format_id\": \"source\", \"ext\": \"webm\",
+\"height\": 2250, \"dynamic_range\": \"SDR\", \"filesize\": 2964839055}],
+\"subtitles\": {\"ar\": [{\"ext\": \"vtt\"}], \"cs\": [{\"ext\": \"vtt\"}], \"da\": [{\"ext\": \"vtt\"}]}}"
+
+priv fn info_of(json: str) -> Info {
+    match read_info(json) {
+        .Ok(info) => info
+        .Err(_) => Info { id: "FAILED" }
+    }
+}
+
+priv fn refused(json: str) -> bool { read_info(json) is .Err(_) }
+
+test "a single video is read with its formats" {
+    let info = info_of(SINGLE)
+    assert info.id == "jNQXAC9IVRw"
+    assert info.title == "Me at the zoo"
+    assert info.uploader == "jawed"
+    assert info.duration_s == 19
+    assert info.thumb == "https://i.ytimg.com/vi/jNQXAC9IVRw/hqdefault.jpg"
+    assert info.url == "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+    assert info.site == "Youtube"
+    assert !info.is_live && !info.is_playlist
+    assert info.entries.is_empty()
+    assert info.heights == [240, 144]
+    assert info.max_fps == 15
+    assert info.has_h264 && !info.has_hdr && info.has_audio
+    assert info.sub_langs == ["en", "de"]
+    assert info.auto_sub_langs == 2
+    assert info.chapters == 3
+    assert info.size == 475961
+}
+
+test "a flat playlist is read with usable entries" {
+    let info = info_of(PLAYLIST)
+    assert info.is_playlist
+    assert info.title == "Data Analysis with Dr Mike Pound"
+    assert info.uploader == "Computerphile"
+    assert info.site == "YoutubeTab"
+    assert info.url == "https://www.youtube.com/playlist?list=PLzH6n4zXuckpfMu_4Ff8E7Z1behQks5ba"
+    assert info.thumb == "https://i.ytimg.com/vi/NxYEzbbpk-4/hq188.jpg"
+    assert info.heights.is_empty() && !info.has_audio && info.size == 0
+    assert info.entries.len() == 2
+    assert info.entries[0] == Entry {
+        url: "https://www.youtube.com/watch?v=NxYEzbbpk-4"
+        title: "Data Analysis - Computerphile"
+        duration_s: 53
+        uploader: "Computerphile"
+        thumb: "https://i.ytimg.com/vi/NxYEzbbpk-4/hq188.jpg"
+    }
+    assert info.entries[1].duration_s == 848
+    assert best_under(info, 0) == 0
+}
+
+test "a site that names no codecs still gives heights and sound" {
+    let info = info_of(ARCHIVE)
+    assert info.title == "Big Buck Bunny"
+    assert info.site == "ArchiveOrg"
+    assert info.duration_s == 596
+    assert info.heights == [720, 360, 300]
+    assert info.has_h264 && info.has_audio && !info.has_hdr
+    assert info.max_fps == 0
+    assert info.sub_langs.is_empty() && info.auto_sub_langs == 0 && info.chapters == 0
+    assert info.size == 332243668
+    assert info.thumb == "https://archive.org/download/BigBuckBunny_124/thumb_000585.jpg"
+}
+
+test "a negative size estimate and a missing thumbnail do no harm" {
+    let info = info_of(COMMONS)
+    assert info.id == "40108642"
+    assert info.duration_s == 634
+    assert info.heights == [2250, 1080, 360, 240]
+    assert !info.has_h264 && info.has_audio
+    assert info.sub_langs == ["ar", "cs", "da"]
+    assert info.thumb == ""
+    assert info.size == 2964839055
+}
+
+test "the height a cap really gets" {
+    let info = info_of(COMMONS)
+    let rows: Vec<(u64, u64)> = [(0, 2250), (4320, 2250), (2250, 2250), (2160, 1080), (1080, 1080), (720, 360), (240, 240), (144, 240), (1, 240)]
+    for row in rows { std.test.assert_eq("cap ${row.0}", best_under(info, row.0), row.1) }
+    assert best_under(Info {}, 1080) == 0
+    assert best_under(Info { heights: [18446744073709551615] }, 5) == 18446744073709551615
+}
+
+test "playlist entries get a link however they are described" {
+    let json = "{\"_type\": \"playlist\", \"uploader\": \"Someone\", \"entries\": [
+        {\"id\": \"abc123\", \"ie_key\": \"Youtube\"},
+        {\"id\": \"p1\", \"webpage_url\": \"https://vimeo.com/1\", \"title\": \"On Vimeo\", \"duration\": 12.9},
+        {\"id\": \"orphan\", \"ie_key\": \"Vimeo\"},
+        null, 7, \"text\", [], {},
+        {\"url\": \"https://example.com/v\", \"thumbnail\": \"https://example.com/t.jpg\", \"uploader\": \"Other\"}
+    ]}"
+    let info = info_of(json)
+    assert info.is_playlist
+    assert info.entries.len() == 3
+    assert info.entries[0] == Entry { url: "https://www.youtube.com/watch?v=abc123", title: "abc123", uploader: "Someone" }
+    assert info.entries[1] == Entry { url: "https://vimeo.com/1", title: "On Vimeo", duration_s: 12, uploader: "Someone" }
+    assert info.entries[2] == Entry {
+        url: "https://example.com/v", title: "https://example.com/v", uploader: "Other", thumb: "https://example.com/t.jpg"
+    }
+}
+
+test "the biggest thumbnail wins, and the last when none has a size" {
+    let sized = "{\"thumbnails\": [{\"url\": \"small\", \"width\": 10, \"height\": 10}, {\"url\": \"big\", \"width\": 90, \"height\": 50},
+        {\"url\": \"mid\", \"width\": 20, \"height\": 20}, {\"width\": 999, \"height\": 999}, null, 5]}"
+    assert info_of(sized).thumb == "big"
+    assert info_of("{\"thumbnails\": [{\"url\": \"a\"}, {\"url\": \"b\"}, {\"url\": \"c\"}]}").thumb == "c"
+    assert info_of("{\"thumbnail\": \"one\", \"thumbnails\": [{\"url\": \"a\"}]}").thumb == "one"
+    assert info_of("{\"thumbnail\": null, \"thumbnails\": \"nope\"}").thumb == ""
+}
+
+test "live streams, bright pictures and fast frame rates are noticed" {
+    let json = "{\"id\": \"x\", \"is_live\": true, \"formats\": [
+        {\"height\": 2160, \"fps\": 59.94, \"vcodec\": \"vp09.02.51.10\", \"acodec\": \"none\", \"dynamic_range\": \"HDR10\"},
+        {\"height\": 2160, \"fps\": 29.97, \"vcodec\": \"av01\", \"acodec\": \"none\", \"dynamic_range\": \"SDR\", \"filesize\": 900},
+        {\"height\": 2160.0, \"fps\": 30, \"vcodec\": \"av01\", \"filesize\": 500},
+        {\"height\": 1080, \"fps\": 1e9, \"vcodec\": \"H264\", \"filesize\": 70}
+    ]}"
+    let info = info_of(json)
+    assert info.is_live && info.has_hdr && info.has_h264 && info.has_audio
+    assert info.heights == [2160, 1080]
+    assert info.max_fps == 60
+    assert info.size == 900
+    assert info.title == "x"
+    assert info_of("{\"live_status\": \"is_live\"}").is_live
+    assert !info_of("{\"live_status\": \"was_live\", \"is_live\": null}").is_live
+}
+
+test "the chosen files are added up when no size is given at the top" {
+    let json = "{\"requested_formats\": [{\"filesize\": 100}, {\"filesize_approx\": 23.9}, {\"filesize\": null}, 4],
+        \"formats\": [{\"height\": 720, \"filesize\": 999}]}"
+    assert info_of(json).size == 123
+    let huge = "{\"requested_formats\": [{\"filesize\": 18446744073709551615}, {\"filesize\": 18446744073709551615}]}"
+    assert info_of(huge).size == 18446744073709551615
+}
+
+test "fields of the wrong kind are treated as missing" {
+    let json = "{\"id\": 5, \"title\": null, \"uploader\": [\"a\"], \"duration\": \"19\", \"thumbnail\": {}, \"webpage_url\": false,
+        \"extractor_key\": 1.5, \"is_live\": \"yes\", \"_type\": 3, \"entries\": {\"a\": 1}, \"formats\": \"all of them\",
+        \"subtitles\": [1, 2], \"automatic_captions\": [\"en\"], \"chapters\": {\"a\": 1}, \"filesize\": -5,
+        \"filesize_approx\": \"big\", \"thumbnails\": 9, \"requested_formats\": {}}"
+    assert info_of(json) == Info {}
+}
+
+test "numbers of every shape are read" {
+    let rows: Vec<(str, u64)> = [
+        ("19", 19), ("19.99", 19), ("596.46", 596), ("0", 0), ("-1", 0), ("-0.5", 0), ("1e3", 1000), ("1e400", 0),
+        ("18446744073709551615", 18446744073709551615), ("18446744073709551616", 18446744073709551615),
+        ("1e30", 18446744073709551615), ("null", 0), ("true", 0), ("\"7\"", 0), ("[7]", 0), ("0.0000001", 0),
+    ]
+    for row in rows {
+        std.test.assert_eq(row.0, info_of("{\"duration\": ${row.0}}").duration_s, row.1)
+    }
+}
+
+test "only real subtitle languages are listed" {
+    let json = "{\"subtitles\": {\"en\": [{\"ext\": \"vtt\"}], \"live_chat\": [{\"ext\": \"json\"}], \"fr\": [], \"de\": null, \"\": [1],
+        \"pt-BR\": [{}], \"日本語\": [{}]}, \"automatic_captions\": {\"a\": [], \"b\": [], \"c\": []}}"
+    let info = info_of(json)
+    assert info.sub_langs == ["en", "pt-BR", "日本語"]
+    assert info.auto_sub_langs == 3
+}
+
+test "text is trimmed and non-ASCII kept" {
+    let info = info_of("{\"title\": \"  Über café 日本語 🎬 \\u00e9\\n\", \"uploader\": \"\", \"channel\": \"Kanal\"}")
+    assert info.title == "Über café 日本語 🎬 é"
+    assert info.uploader == "Kanal"
+}
+
+test "broken or hostile replies give a short message, never a trap" {
+    let rows: Vec<str> = [
+        "", " ", "\n\n", "{", "}", "[", "{\"id\":", "{\"id\": \"a\"", "{\"id\" \"a\"}", "{id: 1}", "nope", "null", "true", "7",
+        "\"text\"", "[]", "[{\"id\": \"a\"}]", "{\"a\": 1}}", "{\"a\": 1} {\"b\": 2}", "{\"a\": \"\\ud800\"", "{\"a\": 01}",
+        "ERROR: [youtube] x: Video unavailable", "<html><body>503</body></html>", "\u{0}", "{\"a\": \"\u{0}\"}", "{'a': 1}",
+        "{\"a\": NaN}", "{\"a\": Infinity}", "{\"a\": 1,}", "\u{feff}{}x",
+    ]
+    for row in rows { std.test.assert_eq(row, refused(row), true) }
+    assert read_info("") == .Err("yt-dlp said nothing")
+    assert read_info("{") == .Err("Unreadable reply from yt-dlp")
+    assert read_info("[]") == .Err("Unexpected reply from yt-dlp")
+    assert info_of("{}") == Info {}
+}
+
+test "deep nesting and huge replies are survived" {
+    assert refused(std.text.repeat("[", 100000))
+    assert refused(std.text.repeat("{\"a\":", 100000))
+    let deep = "{\"formats\": ${std.text.repeat("[", 5000)}${std.text.repeat("]", 5000)}}"
+    assert refused(deep) || info_of(deep) == Info {}
+    let many = "{\"entries\": [${std.text.repeat("{\"url\": \"https://example.com/v\"},", 20000)}null]}"
+    assert info_of(many).entries.len() == 20000
+    let long = "{\"title\": \"${std.text.repeat("x", 300000)}\"}"
+    assert info_of(long).title.len() == 300000
+    assert info_of("{\"title\": \"first\", \"title\": \"second\"}").title != ""
+}
