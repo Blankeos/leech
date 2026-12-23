@@ -40,24 +40,109 @@ pub fn room_of(scene: ui.Scene<Msg>, a: App) -> Room {
     room
 }
 
-priv fn run() -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Proc, std.sys.Stdio } {
+priv fn there(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+/// The first of `dirs` that holds `name`. Empty when none does.
+priv fn dir_with(dirs: Vec<str>, name: str) -> str needs { std.sys.Fs } {
+    for d in dirs { if there(std.path.join(d, name)) { return d.clone() } }
+    ""
+}
+
+/// Where the programs Leech drives are on this Mac.
+pub fn find_tools(support: str) -> Tools needs { std.sys.Fs } {
+    let bin = std.path.join(support, "bin")
+    let own = std.path.join(std.path.join(bin, "yt-dlp_macos"), "yt-dlp_macos")
+    let ytdlp = if there(own) { own } else {
+        let d = dir_with(["/opt/homebrew/bin", "/usr/local/bin"], "yt-dlp")
+        if d.len() > 0 { std.path.join(d, "yt-dlp") } else { "" }
+    }
+    Tools { ytdlp, ffmpeg_dir: dir_with([bin.clone(), "/opt/homebrew/bin", "/usr/local/bin"], "ffmpeg") }
+}
+
+/// A JavaScript runtime yt-dlp can use for YouTube, as `name:path`.
+pub fn find_runtime(support: str, home: str) -> str needs { std.sys.Fs } {
+    let places: Vec<str> = [std.path.join(support, "bin"), "/opt/homebrew/bin", "/usr/local/bin"]
+    let d = dir_with(places, "deno")
+    if d.len() > 0 { return "deno:${std.path.join(d, "deno")}" }
+    let n = dir_with(places, "node")
+    if n.len() > 0 { return "node:${std.path.join(n, "node")}" }
+    let b = std.path.join(std.path.join(home, ".bun"), "bin")
+    if there(std.path.join(b, "bun")) { return "bun:${std.path.join(b, "bun")}" }
+    ""
+}
+
+/// What has changed on disk-worthy state since the last save.
+priv struct Dirty { settings: bool = false, presets: bool = false, queue: bool = false, history: bool = false, since: u64 = 0 }
+
+/// Carries out what the app state asked for. Returns false when it asked to quit.
+priv fn serve(mut app: App, sh: ui.Window, mut dirty: Dirty) -> bool needs { ui.WindowHost, Desk } {
+    let todo = std.mem.take(mut app.todo)
+    let go_on = true
+    for t in todo {
+        match t {
+            .Reveal(path) => Desk.reveal(path)
+            .Open(path) => Desk.open(path)
+            .Copy(text) => { let _ = sh.clipboard_write(text) }
+            .Paste => {
+                let text = sh.clipboard_read() ?? ""
+                app.press(.Pasted(text))
+            }
+            .SaveSettings => dirty.settings = true
+            .SavePresets => dirty.presets = true
+            .SaveQueue => dirty.queue = true
+            .SaveHistory => dirty.history = true
+            .Quit => go_on = false
+            // The engine takes these on its next turn.
+            .Stop(_) | .Look(_) => app.todo.push(t.clone())
+            .PickFolder(_) => {}
+            .Cue(_) => {}
+            .Tell(_, _) => {}
+        }
+    }
+    go_on
+}
+
+priv fn save(support: str, app: App, mut dirty: Dirty) needs { std.sys.Fs } {
+    if dirty.settings { let _ = save_settings(support, app.settings) }
+    if dirty.presets { let _ = save_presets(support, app.presets) }
+    if dirty.queue { let _ = save_queue(support, app.q) }
+    if dirty.history { let _ = save_history(support, app.history) }
+    dirty = Dirty { since: app.now }
+}
+
+priv fn run(links: Vec<str>, leave: bool, home: str) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Proc, std.sys.Fs, std.sys.Clock } {
     let .Some(liquid) = Liquid.open() else { return 3 }
     let sh = ui.Window.open(WIDTH, HEIGHT, "Leech", .Dark, ui.SurfaceMode.Standard { min_w_pt: 720.0, min_h_pt: 480.0 })
     if !sh.is_open() { return 2 }
     defer sh.close()
     Desk.window_setup()
 
-    let settings = Settings { folder: place(DOWNLOADS) }
-    let app = App.new(move settings, presets(), Queue.new(3))
+    let support = if home.len() > 0 { home.clone() } else { place(SUPPORT) }
+    let saved = load(support)
+    let settings = saved.settings.clone()
+    if settings.folder.len() == 0 { settings.folder = place(DOWNLOADS) }
+    let q = saved.queue.clone()
+    q.restore()
+    let list = if saved.presets.is_empty() { presets() } else { saved.presets.clone() }
+    let app = App.new(move settings, move list, move q)
+    app.history = saved.history.clone()
     app.image = ui.ImageId.external(SLOT)
+    for j in app.q.jobs { if j.stage is .Looking { app.todo.push(.Look(j.id)) } }
+    let engine = Engine.new(find_tools(support), find_runtime(support, place(HOME)))
+    let dirty = Dirty {}
     let sim = Sim.new()
-    let scene = ui.Scene.open<Msg>(2048, WIDTH, HEIGHT)
+    let scene = ui.Scene.open<Msg>(4096, WIDTH, HEIGHT)
+    for link in links { let _ = app.take_links(link) }
+    if leave { app.q.go_all() }
 
     let none = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, none)
     let text = ui.OutlineText {}
     let last = Gpu.now()
     let next = last
+    let code: u8 = 0
     loop {
         let now = Gpu.now()
         let wait: u64 = if next > now { (next - now + 500000) / 1000000 } else { 0 }
@@ -67,12 +152,23 @@ priv fn run() -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Proc, st
         }
         now = Gpu.now()
         app.now = now
+        let wall = std.time.wall_ns()
+        app.today = if wall > 0 { wall.to_u64() / SECOND } else { 0 }
         let touched = n > 0
+        let open = true
         for i in 0..n {
             let e = events.get(i)
-            if !sh.route_event(e, mut scene, mut app) { return 0 }
+            if !sh.route_event(e, mut scene, mut app) { open = false }
         }
-        if scene.quit { return 0 }
+        if !open || scene.quit { break }
+        let drops = app.todo.count { t => t is .Cue(c) && c == CUE_DROP }
+        if !serve(mut app, sh, mut dirty) { break }
+        if engine.pump(mut app) { touched = true }
+        if !serve(mut app, sh, mut dirty) { break }
+        if (dirty.settings || dirty.presets || dirty.queue || dirty.history) && now > dirty.since + SECOND { save(support, app, mut dirty) }
+        if app.toast.len() > 0 && now > app.toast_until { app.toast = ""; touched = true }
+        if leave && app.q.is_idle() && !engine.busy() { break }
+
         let size = scene.vp()
         app.w = size.w
         app.h = size.h
@@ -80,9 +176,12 @@ priv fn run() -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Proc, st
         scene.prefer(if app.calm { .Reduced } else { .Full })
         let dt = ((now - last).to_f32() / 1000000000.0).min(0.05)
         last = now
+        for _ in 0..drops { sim.feed() }
         let moving = sim.step(app.q, dt, app.calm)
+        // Child processes are read twenty times a second, seen or not.
+        let idle = if engine.busy() { SECOND / 20 } else { SECOND / 4 }
         if Desk.window_visible() == 0 {
-            next = now + SECOND / 2
+            next = now + idle
             continue
         }
         if moving || touched {
@@ -97,16 +196,32 @@ priv fn run() -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Proc, st
             sh.encode(scene, shown)
             let _ = sh.present(mut scene, shown, false)
         }
-        next = if moving { now + if sim.is_slow() { 33000000 } else { 16400000 } } else { now + SECOND / 4 }
+        next = if moving { now + if sim.is_slow() { 33000000 } else { 16400000 } } else { now + idle }
     }
+    engine.stop_all()
+    let _ = serve(mut app, sh, mut dirty)
+    save(support, app, mut dirty)
+    let _ = save_queue(support, app.q)
+    code
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     let args = std.os.args()
     if args.len() >= 2 && args[0] == "--shots" {
         return provide { ui.WindowHost, ui.MacUnsafeHost, Gpu } { shots(args[1]) }
     }
-    let code = provide { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Proc } { run() }
+    // Links on the command line go straight into the queue. `--leave` downloads them and quits.
+    let links: Vec<str> = []
+    let leave = false
+    // `--home DIR` keeps settings, queue and helpers somewhere else, for trying things out.
+    let home = ""
+    for i in 0..args.len() {
+        let a = args[i].clone()
+        if a == "--leave" { leave = true }
+        else if a == "--home" && i + 1 < args.len() { home = args[i + 1].clone() }
+        else if looks_like_url(a) { links.push(a) }
+    }
+    let code = provide { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Proc } { run(links, leave, home) }
     if code != 0 { std.sys.Stdio.eprintln("leech: this Mac could not open a Metal window (${code})") }
     code
 }
