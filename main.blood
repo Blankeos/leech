@@ -1,0 +1,6 @@
+namespace leech
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("leech")
+    0
+}

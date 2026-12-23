@@ -1,0 +1,7 @@
+/// Leech: pulls video and audio off the web with yt-dlp, and looks good doing it.
+Package {
+    name: "leech"
+    version: "0.1.0"
+    toolchain: "0.0.20"
+    entry: "leech.main"
+}
