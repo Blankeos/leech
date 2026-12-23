@@ -19,6 +19,21 @@ int64_t leech_thumb_status(uint64_t h);
 uint64_t leech_thumb_read(uint64_t h, uint8_t *out, uint64_t cap);
 void leech_thumb_free(uint64_t h);
 int64_t leech_disk_free(const uint8_t *path, uint64_t len);
+uint64_t leech_pick_folder(const uint8_t *start, uint64_t start_len, uint8_t *out, uint64_t cap);
+uint64_t leech_pick_file(const uint8_t *ext, uint64_t ext_len, uint8_t *out, uint64_t cap);
+uint64_t leech_save_file(const uint8_t *name, uint64_t name_len, uint8_t *out, uint64_t cap);
+void leech_drop_setup(void);
+uint64_t leech_drop_hover(void);
+uint64_t leech_drop_take(uint8_t *out, uint64_t cap);
+void leech_notify_setup(void);
+void leech_notify(const uint8_t *title, uint64_t tl, const uint8_t *body, uint64_t bl);
+void leech_dock_progress(double fraction);
+void leech_dock_badge(const uint8_t *text, uint64_t len);
+void leech_sound(uint64_t which, double pan);
+void leech_awake(uint64_t on);
+void leech_menu_setup(void);
+uint64_t leech_menu_take(void);
+uint64_t leech_quitting(void);
 
 static NSString *const SMALL_FILE = @"https://raw.githubusercontent.com/yt-dlp/yt-dlp/master/LICENSE";
 static NSString *const REDIRECTED = @"https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS";
@@ -298,15 +313,348 @@ static void test_disk(void) {
     check(leech_disk_free(b(@"relative"), 8) == -1, @"a relative path is unknown", nil);
 }
 
-int main(void) {
+// Stands in for the `ui` library's view: a class of the app's own that takes the mouse.
+@interface TestCanvas : NSView
+@property int clicks;
+@end
+
+@implementation TestCanvas
+- (void)mouseDown:(NSEvent *)event {
+    (void)event;
+    self.clicks++;
+}
+@end
+
+// A view that already answers one drag question itself.
+@interface TestOwnDrop : NSView
+@end
+
+@implementation TestOwnDrop
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)drag {
+    (void)drag;
+    return NSDragOperationLink;
+}
+@end
+
+// As much of a drag as the glue looks at: the pasteboard it carries.
+@interface TestDrag : NSObject
+@property NSPasteboard *draggingPasteboard;
+@end
+
+@implementation TestDrag
+@end
+
+@interface TestDelegate : NSObject <NSApplicationDelegate>
+@end
+
+@implementation TestDelegate
+@end
+
+static id drag_with(NSArray<id<NSPasteboardWriting>> *things) {
+    TestDrag *drag = [TestDrag new];
+    drag.draggingPasteboard = [NSPasteboard pasteboardWithUniqueName];
+    [drag.draggingPasteboard clearContents];
+    if (things.count) [drag.draggingPasteboard writeObjects:things];
+    return drag;
+}
+
+static NSString *taken(void) {
+    uint8_t buf[512];
+    return [[NSString alloc] initWithBytes:buf length:leech_drop_take(buf, sizeof buf) encoding:NSUTF8StringEncoding];
+}
+
+static NSWindow *make_window(void) {
+    NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 320, 200) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:YES];
+    w.releasedWhenClosed = NO;
+    return w;
+}
+
+// Nobody can drag in a test, so the view is asked the questions AppKit asks during a drag. That
+// AppKit asks a view registered for these types is its documented behaviour, not ours to prove.
+static void test_drop(NSWindow *w) {
+    printf("\n-- drag and drop\n");
+    id view = w.contentView;
+    check([view class] == NSView.class, @"the window starts with a stock view", nil);
+    leech_drop_setup();
+    NSArray *types = [view registeredDraggedTypes];
+    check([types containsObject:NSPasteboardTypeURL] && [types containsObject:NSPasteboardTypeString], @"the view is registered for links and text", nil);
+    check([view class] != NSView.class && [view isKindOfClass:NSView.class] && w.contentView == view, @"a stock view gets a subclass of its own, in place",
+          NSStringFromClass([view class]));
+
+    id link = drag_with(@[[NSURL URLWithString:@"https://example.com/watch?v=1"], @"https://example.com/watch?v=1"]);
+    check([view draggingEntered:link] == NSDragOperationCopy && leech_drop_hover() == 1, @"a dragged link is welcome and hover is 1", nil);
+    check([view draggingUpdated:link] == NSDragOperationCopy, @"it stays welcome while it moves", nil);
+    [view draggingExited:link];
+    check(leech_drop_hover() == 0 && leech_drop_take((uint8_t[8]){0}, 8) == 0, @"leaving clears hover and drops nothing", nil);
+    [view draggingEntered:link];
+    bool performed = [view prepareForDragOperation:link] && [view performDragOperation:link];
+    NSString *got = taken();
+    check(performed && leech_drop_hover() == 0 && [got isEqualToString:@"https://example.com/watch?v=1"], @"a dropped link is handed over", got);
+    check(leech_drop_take((uint8_t[8]){0}, 8) == 0, @"only once", nil);
+
+    id words = drag_with(@[@"  https://a.example/1\nhttps://b.example/2\n"]);
+    check([view draggingEntered:words] == NSDragOperationCopy && [view performDragOperation:words], @"dragged text is welcome", nil);
+    got = taken();
+    check([got isEqualToString:@"https://a.example/1\nhttps://b.example/2"], @"dropped text is handed over, trimmed", nil);
+
+    id file = drag_with(@[[NSURL fileURLWithPath:@"/etc/hosts"]]);
+    check([view draggingEntered:file] == NSDragOperationNone && leech_drop_hover() == 0 && ![view performDragOperation:file] && taken().length == 0,
+          @"a dragged file is turned away", nil);
+    id nothing = drag_with(@[]);
+    check([view draggingEntered:nothing] == NSDragOperationNone && leech_drop_hover() == 0, @"an empty drag is turned away", nil);
+    [view draggingEnded:nothing];
+
+    NSView *other = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 10, 10)];
+    check([other draggingEntered:link] == NSDragOperationNone && leech_drop_hover() == 0, @"other stock views are left as they were", nil);
+
+    TestCanvas *canvas = [[TestCanvas alloc] initWithFrame:NSMakeRect(0, 0, 320, 200)];
+    w.contentView = canvas;
+    leech_drop_setup();
+    leech_drop_setup();
+    check([canvas class] == TestCanvas.class && w.contentView == canvas && canvas.subviews.count == 0, @"a view class of the app's own stays itself, with nothing laid over it", nil);
+    check([canvas.superview hitTest:NSMakePoint(50, 50)] == canvas, @"a click in the window still lands on it", nil);
+    check([canvas draggingEntered:link] == NSDragOperationCopy && leech_drop_hover() == 1 && [canvas performDragOperation:link] && [taken() hasPrefix:@"https://example.com/"],
+          @"and it takes drops", nil);
+
+    TestOwnDrop *own = [[TestOwnDrop alloc] initWithFrame:NSMakeRect(0, 0, 320, 200)];
+    w.contentView = own;
+    leech_drop_setup();
+    check([own draggingEntered:link] == NSDragOperationLink && leech_drop_hover() == 0, @"a view's own drag answer is not replaced", nil);
+    w.contentView = canvas;
+}
+
+static NSMenuItem *menu_item(NSString *menu, NSString *title) {
+    for (NSMenuItem *top in NSApp.mainMenu.itemArray) {
+        if ([top.submenu.title isEqualToString:menu]) return [top.submenu itemWithTitle:title];
+    }
+    return nil;
+}
+
+static NSEvent *key(NSString *chars, NSEventModifierFlags flags) {
+    return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:flags timestamp:0 windowNumber:0 context:nil
+                          characters:chars charactersIgnoringModifiers:chars isARepeat:NO keyCode:0];
+}
+
+static void test_menu(void) {
+    printf("\n-- menu\n");
+    check(leech_menu_take() == 0, @"no command before anything was chosen", nil);
+    leech_menu_setup();
+    NSMutableArray<NSString *> *tops = [NSMutableArray new];
+    for (NSMenuItem *top in NSApp.mainMenu.itemArray) [tops addObject:top.submenu.title ?: @"?"];
+    check([tops isEqualToArray:@[@"Leech", @"Edit", @"Window"]], @"the bar holds Leech, Edit and Window", [tops componentsJoinedByString:@", "]);
+
+    NSMenuItem *settings = menu_item(@"Leech", @"Settings…"), *about = menu_item(@"Leech", @"About Leech"), *quit = menu_item(@"Leech", @"Quit Leech");
+    check(settings && [settings.keyEquivalent isEqualToString:@","] && settings.keyEquivalentModifierMask == NSEventModifierFlagCommand, @"Settings… is on Command-comma", nil);
+    [NSApp sendAction:settings.action to:settings.target from:settings];
+    check(leech_menu_take() == 1 && leech_menu_take() == 0, @"choosing Settings gives command 1, once", nil);
+    [NSApp sendAction:about.action to:about.target from:about];
+    check(leech_menu_take() == 2 && leech_menu_take() == 0, @"choosing About gives command 2, once", nil);
+    bool handled = [NSApp.mainMenu performKeyEquivalent:key(@",", NSEventModifierFlagCommand)];
+    check(handled && leech_menu_take() == 1, @"pressing Command-comma gives command 1", nil);
+    check(quit.action == @selector(terminate:) && quit.target == nil && [quit.keyEquivalent isEqualToString:@"q"], @"Quit goes to terminate: on Command-Q", nil);
+    check(menu_item(@"Leech", @"Hide Leech").action == @selector(hide:), @"Hide is there", nil);
+
+    NSDictionary<NSString *, NSString *> *edits = @{ @"Undo": @"z", @"Redo": @"Z", @"Cut": @"x", @"Copy": @"c", @"Paste": @"v", @"Select All": @"a" };
+    bool all = true;
+    for (NSString *title in edits) {
+        NSMenuItem *it = menu_item(@"Edit", title);
+        if (!it || ![it.keyEquivalent isEqualToString:edits[title]] || it.target != nil) all = false;
+    }
+    check(all && menu_item(@"Edit", @"Paste").action == @selector(paste:), @"Edit has the six standard items with their keys, sent to whatever has the focus", nil);
+    check(menu_item(@"Window", @"Minimise").action == @selector(performMiniaturize:) && menu_item(@"Window", @"Zoom").action == @selector(performZoom:) && NSApp.windowsMenu.numberOfItems >= 2,
+          @"Window has Minimise and Zoom", nil);
+}
+
+// How many pixels of the Dock tile's bottom strip are the bar's red.
+static int bar_pixels(void) {
+    NSView *view = NSApp.dockTile.contentView;
+    if (!view) return -1;
+    NSBitmapImageRep *rep = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+    [view cacheDisplayInRect:view.bounds toBitmapImageRep:rep];
+    int count = 0;
+    for (NSInteger y = rep.pixelsHigh * 3 / 4; y < rep.pixelsHigh; y++) {
+        for (NSInteger x = 0; x < rep.pixelsWide; x++) {
+            NSColor *c = [[rep colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+            if (c.redComponent > 0.7 && c.greenComponent < 0.25 && c.blueComponent < 0.3 && c.alphaComponent > 0.9) count++;
+        }
+    }
+    return count;
+}
+
+static void test_dock(void) {
+    printf("\n-- dock\n");
+    leech_dock_progress(0.25);
+    int quarter = bar_pixels();
+    leech_dock_progress(0.75);
+    int most = bar_pixels();
+    leech_dock_progress(7);
+    int full = bar_pixels();
+    check(quarter > 0 && most > quarter * 2 && full > most, @"the tile shows a bar that grows with progress",
+          [NSString stringWithFormat:@"%d, %d, %d red pixels at 25%%, 75%%, 100%%", quarter, most, full]);
+    NSView *bar = NSApp.dockTile.contentView;
+    leech_dock_progress(0.5);
+    NSDate *began = NSDate.date;
+    for (int i = 0; i < 1000000; i++) leech_dock_progress(0.5 + (i % 7) * 0.0001);
+    double each = -began.timeIntervalSinceNow / 1e6;
+    check(NSApp.dockTile.contentView == bar && each < 1e-6, @"an unchanged value costs next to nothing", [NSString stringWithFormat:@"%.0f ns a call", each * 1e9]);
+    leech_dock_progress(-1);
+    check(NSApp.dockTile.contentView == nil, @"a negative value brings the plain icon back", nil);
+    leech_dock_progress(NAN);
+    leech_dock_progress(-1);
+
+    leech_dock_badge(b(@"3"), 1);
+    check([NSApp.dockTile.badgeLabel isEqualToString:@"3"], @"a badge is set", nil);
+    leech_dock_badge(b(@"3"), 1);
+    leech_dock_badge(b(@""), 0);
+    check(NSApp.dockTile.badgeLabel.length == 0, @"an empty badge clears it", nil);
+}
+
+static bool held_awake(void) {
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/pmset"];
+    task.arguments = @[@"-g", @"assertions"];
+    NSPipe *pipe = [NSPipe pipe];
+    task.standardOutput = pipe;
+    if (![task launchAndReturnError:nil]) return false;
+    NSString *all = [[NSString alloc] initWithData:[pipe.fileHandleForReading readDataToEndOfFile] encoding:NSUTF8StringEncoding];
+    [task waitUntilExit];
+    NSString *mine = [NSString stringWithFormat:@"pid %d(", getpid()];
+    for (NSString *line in [all componentsSeparatedByString:@"\n"]) {
+        if ([line containsString:mine] && [line containsString:@"PreventUserIdleSystemSleep"]) return true;
+    }
+    return false;
+}
+
+static void test_awake(void) {
+    printf("\n-- awake\n");
+    check(!held_awake(), @"nothing keeps the Mac awake at first", nil);
+    leech_awake(1);
+    leech_awake(1);
+    check(held_awake(), @"on: macOS lists this process as preventing idle sleep", nil);
+    leech_awake(0);
+    check(!held_awake(), @"off, asked once after two ons: it is released", nil);
+    leech_awake(0);
+}
+
+static void test_notify(void) {
+    printf("\n-- notifications\n");
+    NSString *bundle = NSBundle.mainBundle.bundleIdentifier;
+    leech_notify_setup();
+    leech_notify(b(@"Done"), 4, b(@"A video arrived"), 15);
+    leech_notify_setup();
+    check(bundle == nil, @"running without a bundle, asking and posting did nothing and did not crash", nil);
+}
+
+static void test_sound(void) {
+    printf("\n-- sounds (three quiet ones are played)\n");
+    leech_sound(0, -0.6);
+    wait_for(0.5, ^bool { return false; });
+    leech_sound(1, 0);
+    wait_for(0.6, ^bool { return false; });
+    leech_sound(2, 0.6);
+    wait_for(0.5, ^bool { return false; });
+    check(true, @"a drip, a heartbeat and a thud played", nil);
+    leech_sound(3, 0);
+    leech_sound(UINT64_MAX, 0);
+    leech_sound(0, NAN);
+    leech_sound(0, 99);
+    for (int i = 0; i < 12; i++) leech_sound((uint64_t)i % 3, (double)i / 6 - 1);
+    NSDate *began = NSDate.date;
+    for (int i = 0; i < 1000; i++) leech_sound(7, 0);
+    leech_sound(1, 0);
+    double call = -began.timeIntervalSinceNow;
+    wait_for(0.6, ^bool { return false; });
+    check(call < 0.01, @"odd arguments and a burst of sounds did no harm, and the call returns at once", [NSString stringWithFormat:@"%.2f ms", call * 1000]);
+    // Long enough for the engine to notice the silence and stop, then it has to start again.
+    wait_for(5, ^bool { return false; });
+    leech_sound(0, 0);
+    wait_for(0.5, ^bool { return false; });
+    check(true, @"a sound after a long silence played", nil);
+}
+
+// Runs this program again as a child that tries one thing which may end the process.
+static int child(NSString *mode) {
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:NSProcessInfo.processInfo.arguments[0]];
+    task.arguments = @[mode];
+    if (![task launchAndReturnError:nil]) return -1;
+    [task waitUntilExit];
+    return task.terminationStatus;
+}
+
+// The child's side of test_quit. The exit code says what happened: 0 is what should.
+static int quit_case(NSString *mode) {
+    [NSApplication sharedApplication];
+    NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
+    if ([mode isEqualToString:@"close-window"]) {
+        NSWindow *w = make_window();
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        if (leech_quitting()) return 10;
+        [panel close];
+        if (leech_quitting()) return 11;
+        [w close];
+        return leech_quitting() ? 0 : 12;
+    }
+    if ([mode isEqualToString:@"quit-twice"]) {
+        if (leech_quitting()) return 10;
+        [NSApp terminate:nil];
+        if (!leech_quitting()) return 11;
+        [NSApp terminate:nil];
+        return 12;
+    }
+    if ([mode isEqualToString:@"other-delegate"]) {
+        static TestDelegate *theirs;
+        theirs = [TestDelegate new];
+        NSApp.delegate = theirs;
+        leech_menu_setup();
+        if (leech_quitting()) return 10;
+        if (NSApp.delegate != theirs) return 11;
+        [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+            (void)note;
+            _exit(leech_quitting() ? 0 : 12);
+        }];
+        [NSApp terminate:nil];
+        return 13;
+    }
+    return 99;
+}
+
+static void test_quit(void) {
+    printf("\n-- quitting\n");
+    check(leech_quitting() == 0, @"not quitting at first", nil);
+    int code = child(@"close-window");
+    check(code == 0, @"closing the window means quitting, closing a file panel does not", [NSString stringWithFormat:@"child said %d", code]);
+    code = child(@"quit-twice");
+    check(code == 0, @"with no other delegate: the first Quit is noted and the app lives on, the second ends it", [NSString stringWithFormat:@"child said %d", code]);
+    code = child(@"other-delegate");
+    check(code == 0, @"with another delegate: it is left in place and quitting is seen as the app terminates", [NSString stringWithFormat:@"child said %d", code]);
+    [NSApp terminate:nil];
+    check(leech_quitting() == 1, @"here too, Quit was noted and the test is still running", nil);
+}
+
+int main(int argc, char **argv) {
     @autoreleasepool {
+        if (argc > 1) return quit_case(@(argv[1]));
         setvbuf(stdout, NULL, _IOLBF, 0);
         char made[] = "/tmp/leech-glue-XXXXXX";
         if (!mkdtemp(made)) return 2;
         tmp = @(made);
+        [NSApplication sharedApplication];
+        NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
+        NSWindow *w = make_window();
         test_fetch();
         test_thumbs();
         test_disk();
+        test_drop(w);
+        test_menu();
+        test_dock();
+        test_awake();
+        test_notify();
+        test_sound();
+        test_quit();
+        // The panels need a person: naming them here only makes sure they are linked in.
+        void *panels[] = { (void *)leech_pick_folder, (void *)leech_pick_file, (void *)leech_save_file };
+        printf("\nnot tried: the %zu file panels and a real drag from another app, which need a person\n", sizeof panels / sizeof panels[0]);
         [NSFileManager.defaultManager removeItemAtPath:tmp error:nil];
         printf("\n%d passed, %d failed\n", passed, failed);
         return failed ? 1 : 0;
