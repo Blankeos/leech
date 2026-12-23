@@ -1,0 +1,885 @@
+namespace leech
+
+priv const URL: str = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+
+priv fn tools() -> Tools { Tools { ytdlp: "/opt/leech/yt-dlp", ffmpeg_dir: "" } }
+
+priv fn args_for(r: Recipe) -> Vec<str> { download_args(r, Settings { folder: "/dl" }, URL, tools()) }
+
+priv fn has(args: Vec<str>, flag: str) -> bool { args.contains(flag) }
+
+/// The word after the first `flag`, or "" when the flag is absent.
+priv fn after(args: Vec<str>, flag: str) -> str {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1 < args.len() { return args[i + 1].clone() }
+    }
+    ""
+}
+
+/// Whether `flag` is somewhere followed directly by `value`.
+priv fn pair(args: Vec<str>, flag: str, value: str) -> bool {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1 < args.len() && args[i + 1] == value { return true }
+    }
+    false
+}
+
+priv fn count(args: Vec<str>, flag: str) -> u64 {
+    let n: u64 = 0
+    for a in args { if a == flag { n += 1 } }
+    n
+}
+
+priv fn refusal(extra: str) -> str {
+    match split_extra(extra) {
+        .Ok(_) => ""
+        .Err(why) => why
+    }
+}
+
+priv fn accepted(extra: str) -> Vec<str> {
+    match split_extra(extra) {
+        .Ok(words) => words
+        .Err(why) => ["refused: ${why}"]
+    }
+}
+
+// The fixed part.
+
+test "every download carries the options the engine relies on" {
+    let a = args_for(Recipe {})
+    assert has(a, "--newline")
+    assert has(a, "--no-colors")
+    assert has(a, "--progress")
+    assert has(a, "--no-playlist")
+    assert has(a, "--ignore-config")
+    assert has(a, "--continue")
+    assert count(a, "--progress-template") == 2
+    assert has(a, PROGRESS)
+    assert has(a, POSTPROCESS)
+    assert pair(a, "--print", "after_move:LEECHFILE|%(filepath)s")
+}
+
+test "the progress templates are exactly what the engine parses" {
+    assert PROGRESS == "download:LEECH|%(progress.status)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.fragment_index)s|%(progress.fragment_count)s"
+    assert POSTPROCESS == "postprocess:LEECHPP|%(progress.status)s|%(progress.postprocessor)s"
+}
+
+test "the link is always last, after a separator" {
+    let a = args_for(Recipe { extra: "--no-mtime" })
+    assert a[a.len() - 1] == URL
+    assert a[a.len() - 2] == "--"
+    assert count(a, "--") == 1
+}
+
+test "a link that looks like an option still sits behind the separator" {
+    let a = download_args(Recipe {}, Settings {}, "--exec=rm", tools())
+    assert a[a.len() - 1] == "--exec=rm"
+    assert a[a.len() - 2] == "--"
+    assert count(a, "--exec=rm") == 1
+}
+
+test "a pasted link loses its spaces and line breaks" {
+    let a = download_args(Recipe {}, Settings {}, "  https://example.com/a\n", tools())
+    assert a[a.len() - 1] == "https://example.com/a"
+}
+
+test "no argument ever holds a line break" {
+    let nasty = Recipe { folder: "/a\nb", template: "{title}\n{id}", proxy: "http://p\r\n:1", sub_langs: "en,\nde", subs: .Embed,
+        extra: "--match-filters 'a\nb'" }
+    let lists = [
+        download_args(nasty, Settings { folder: "x\ny" }, "http://a\nb", Tools { ytdlp: "y", ffmpeg_dir: "/f\nf" })
+        info_args("http://a\r\nb", nasty, tools())
+    ]
+    for list in lists {
+        for word in list {
+            assert !word.contains("\n")
+            assert !word.contains("\r")
+        }
+    }
+}
+
+test "every preset gives a well-formed list" {
+    for r in presets() {
+        let a = args_for(r)
+        assert a[a.len() - 1] == URL
+        assert a[a.len() - 2] == "--"
+        assert pair(a, "-P", "/dl")
+        assert pair(a, "-o", "%(title|Untitled)s.%(ext)s")
+        assert has(a, "-f")
+        assert count(a, "--progress-template") == 2
+        for word in a {
+            assert !word.is_empty()
+            assert !word.contains("\n")
+        }
+    }
+}
+
+test "the presets ask for what their names promise" {
+    let all = presets()
+    let edit = args_for(all[0])
+    assert pair(edit, "-S", "hdr:sdr,res,fps,vcodec:h264,acodec:aac")
+    assert pair(edit, "--merge-output-format", "mp4")
+    let best = args_for(all[1])
+    assert pair(best, "-S", "hdr:sdr")
+    assert !has(best, "--merge-output-format")
+    let proxy = args_for(all[2])
+    assert pair(proxy, "-S", "hdr:sdr,res:1080")
+    assert pair(proxy, "--merge-output-format", "mkv")
+    assert pair(args_for(all[3]), "-S", "hdr:sdr,vcodec:h264,res:1080,acodec:aac")
+    assert pair(args_for(all[4]), "-S", "hdr:sdr,vcodec:h264,res:720,acodec:aac")
+    assert pair(args_for(all[5]), "--audio-format", "wav")
+    assert pair(args_for(all[6]), "--audio-format", "mp3")
+    assert pair(args_for(all[6]), "--audio-quality", "320K")
+    assert pair(args_for(all[7]), "--audio-format", "m4a")
+}
+
+// Where the file goes.
+
+test "the recipe's folder wins over the app's" {
+    assert pair(args_for(Recipe {}), "-P", "/dl")
+    assert pair(args_for(Recipe { folder: "/footage" }), "-P", "/footage")
+    assert pair(args_for(Recipe { folder: "   " }), "-P", "/dl")
+    assert !has(download_args(Recipe {}, Settings {}, URL, tools()), "-P")
+}
+
+test "the filename template is translated" {
+    assert pair(args_for(Recipe { template: "{uploader}/{title}" }), "-o", "%(uploader,channel,uploader_id|Unknown)s/%(title|Untitled)s.%(ext)s")
+    assert pair(args_for(Recipe { template: "" }), "-o", "%(title|Untitled)s.%(ext)s")
+}
+
+test "ffmpeg's folder is passed only when known" {
+    assert !has(args_for(Recipe {}), "--ffmpeg-location")
+    let a = download_args(Recipe {}, Settings {}, URL, Tools { ytdlp: "y", ffmpeg_dir: "/opt/homebrew/bin" })
+    assert pair(a, "--ffmpeg-location", "/opt/homebrew/bin")
+}
+
+test "duplicates: skip, overwrite, or leave numbering to the app" {
+    let skip = args_for(Recipe { duplicates: .Skip })
+    assert has(skip, "--no-overwrites") && !has(skip, "--force-overwrites")
+    let over = args_for(Recipe { duplicates: .Overwrite })
+    assert has(over, "--force-overwrites") && !has(over, "--no-overwrites")
+    let number = args_for(Recipe { duplicates: .Number })
+    assert !has(number, "--force-overwrites") && !has(number, "--no-overwrites")
+}
+
+test "plain names restrict the filename" {
+    assert has(args_for(Recipe { plain_names: true }), "--restrict-filenames")
+    assert !has(args_for(Recipe {}), "--restrict-filenames")
+}
+
+// Picture.
+
+test "video takes the best picture and sound, merged" {
+    let a = args_for(Recipe {})
+    assert pair(a, "-f", "bv*+ba/b")
+    assert !has(a, "-x")
+    assert !has(a, "--audio-format")
+}
+
+test "a height limit is a preference, and goes away at zero" {
+    assert after(args_for(Recipe { max_height: 1080 }), "-S").contains("res:1080")
+    assert after(args_for(Recipe { max_height: 480 }), "-S").contains("res:480")
+    assert !after(args_for(Recipe {}), "-S").contains("res")
+}
+
+test "a frame rate limit is a preference, and goes away at zero" {
+    assert after(args_for(Recipe { max_fps: 30 }), "-S").contains("fps:30")
+    assert !after(args_for(Recipe {}), "-S").contains("fps")
+}
+
+test "each codec has its sort word, and any codec has none" {
+    assert after(args_for(Recipe { codec: .H264 }), "-S").contains("vcodec:h264")
+    assert after(args_for(Recipe { codec: .Hevc }), "-S").contains("vcodec:h265")
+    assert after(args_for(Recipe { codec: .Vp9 }), "-S").contains("vcodec:vp9")
+    assert after(args_for(Recipe { codec: .Av1 }), "-S").contains("vcodec:av01")
+    assert !after(args_for(Recipe {}), "-S").contains("vcodec")
+}
+
+test "a kept picture puts the codec before the size" {
+    assert pair(args_for(Recipe { codec: .H264, max_height: 1080, max_fps: 60 }), "-S", "hdr:sdr,vcodec:h264,res:1080,fps:60")
+}
+
+test "a re-encoded picture puts the size before the codec" {
+    assert pair(args_for(Recipe { codec: .H264, encode: .H264 }), "-S", "hdr:sdr,res,fps,vcodec:h264,acodec:aac")
+    assert pair(args_for(Recipe { codec: .Vp9, encode: .ProRes422, max_height: 2160, max_fps: 60 }), "-S", "hdr:sdr,res:2160,fps:60,vcodec:vp9")
+}
+
+test "HDR is avoided unless asked for" {
+    assert after(args_for(Recipe {}), "-S").starts_with("hdr:sdr")
+    assert !after(args_for(Recipe { hdr: true, max_height: 2160 }), "-S").contains("hdr")
+    assert !has(args_for(Recipe { hdr: true }), "-S")
+}
+
+test "the container is used for merging and remuxing" {
+    for c in [(Container.Mp4, "mp4"), (Container.Mov, "mov"), (Container.Mkv, "mkv"), (Container.Webm, "webm")] {
+        let a = args_for(Recipe { container: c.0 })
+        assert pair(a, "--merge-output-format", c.1)
+        assert pair(a, "--remux-video", c.1)
+    }
+    let auto = args_for(Recipe {})
+    assert !has(auto, "--merge-output-format") && !has(auto, "--remux-video")
+}
+
+test "a container leans toward codecs it can hold" {
+    assert pair(args_for(Recipe { container: .Mov }), "-S", "hdr:sdr,vcodec:h264,acodec:aac")
+    assert pair(args_for(Recipe { container: .Mp4 }), "-S", "hdr:sdr,acodec:aac")
+    assert pair(args_for(Recipe { container: .Webm }), "-S", "hdr:sdr,vcodec:vp9,acodec:opus")
+    assert pair(args_for(Recipe { container: .Mov, codec: .Hevc }), "-S", "hdr:sdr,vcodec:h265,acodec:aac")
+}
+
+test "yt-dlp is never asked to re-encode the picture" {
+    for e in [Encode.Keep, Encode.H264, Encode.Hevc, Encode.ProResProxy, Encode.ProRes422] {
+        let a = args_for(Recipe { encode: e, constant_fps: true, container: .Mov })
+        assert !has(a, "--recode-video")
+        assert !has(a, "--postprocessor-args")
+    }
+}
+
+test "a download that ffmpeg will redo arrives in a container that holds anything" {
+    assert pair(args_for(Recipe { encode: .H264 }), "--merge-output-format", "mp4")
+    assert pair(args_for(Recipe { encode: .Hevc, container: .Mov }), "--remux-video", "mp4")
+    assert pair(args_for(Recipe { encode: .H264, container: .Mkv }), "--merge-output-format", "mkv")
+    assert pair(args_for(Recipe { encode: .ProResProxy, container: .Mov }), "--merge-output-format", "mkv")
+    assert pair(args_for(Recipe { encode: .ProRes422 }), "--remux-video", "mkv")
+}
+
+// Sound.
+
+test "audio only extracts the sound in the chosen format" {
+    for s in [(Sound.Best, "best"), (Sound.M4a, "m4a"), (Sound.Mp3, "mp3"), (Sound.Wav, "wav"), (Sound.Flac, "flac"), (Sound.Opus, "opus")] {
+        let a = args_for(Recipe { kind: .Audio, sound: s.0 })
+        assert has(a, "-x")
+        assert pair(a, "--audio-format", s.1)
+        assert !has(a, "-S")
+        assert !has(a, "--merge-output-format") && !has(a, "--remux-video")
+    }
+}
+
+test "audio only picks a source that needs the least converting" {
+    assert pair(args_for(Recipe { kind: .Audio }), "-f", "ba/b")
+    assert pair(args_for(Recipe { kind: .Audio, sound: .M4a }), "-f", "ba[ext=m4a]/ba/b")
+    assert pair(args_for(Recipe { kind: .Audio, sound: .Opus }), "-f", "ba[acodec=opus]/ba/b")
+    assert pair(args_for(Recipe { kind: .Audio, sound: .Mp3 }), "-f", "ba[acodec^=mp3]/ba/b")
+    assert pair(args_for(Recipe { kind: .Audio, sound: .Wav }), "-f", "ba/b")
+}
+
+test "the bit rate is passed, best quality otherwise, and never for lossless" {
+    assert pair(args_for(Recipe { kind: .Audio, sound: .Mp3, sound_kbps: 192 }), "--audio-quality", "192K")
+    assert pair(args_for(Recipe { kind: .Audio, sound: .Mp3 }), "--audio-quality", "0")
+    assert !has(args_for(Recipe { kind: .Audio, sound: .Wav, sound_kbps: 192 }), "--audio-quality")
+    assert !has(args_for(Recipe { kind: .Audio, sound: .Flac }), "--audio-quality")
+    assert !has(args_for(Recipe { sound_kbps: 192 }), "--audio-quality")
+}
+
+test "a video's sound choice steers which track is fetched" {
+    assert after(args_for(Recipe { sound: .M4a }), "-S").contains("acodec:aac")
+    assert after(args_for(Recipe { sound: .Opus }), "-S").contains("acodec:opus")
+    assert after(args_for(Recipe { sound: .Opus, container: .Mp4 }), "-S").contains("acodec:opus")
+    assert !after(args_for(Recipe { sound: .Wav }), "-S").contains("acodec")
+}
+
+test "leveling is left to ffmpeg afterwards" {
+    assert args_for(Recipe { normalize: true }) == args_for(Recipe {})
+    assert args_for(Recipe { kind: .Audio, normalize: true }) == args_for(Recipe { kind: .Audio })
+}
+
+// Parts.
+
+test "a trim downloads one section with clean cuts" {
+    let a = args_for(Recipe { trim: true, from_s: 90, to_s: 125 })
+    assert pair(a, "--download-sections", "*90-125")
+    assert has(a, "--force-keyframes-at-cuts")
+    let off = args_for(Recipe { from_s: 90, to_s: 125 })
+    assert !has(off, "--download-sections") && !has(off, "--force-keyframes-at-cuts") && !has(off, "--downloader-args")
+}
+
+test "a trim with no end runs to the end" {
+    assert pair(args_for(Recipe { trim: true, from_s: 30 }), "--download-sections", "*30-inf")
+    assert pair(args_for(Recipe { trim: true }), "--download-sections", "*0-inf")
+    assert pair(args_for(Recipe { trim: true, from_s: 30, to_s: 10 }), "--download-sections", "*30-inf")
+}
+
+test "a cut is re-encoded at a quality worth keeping" {
+    assert pair(args_for(Recipe { trim: true }), "--downloader-args", "ffmpeg_o:-crf 18 -b:a 256k")
+    assert pair(args_for(Recipe { trim: true, container: .Mkv }), "--downloader-args", "ffmpeg_o:-crf 18 -c:a aac -b:a 256k")
+    assert pair(args_for(Recipe { trim: true, encode: .ProResProxy }), "--downloader-args", "ffmpeg_o:-crf 18 -c:a aac -b:a 256k")
+    assert pair(args_for(Recipe { trim: true, kind: .Audio }), "--downloader-args", "ffmpeg_o:-crf 18 -b:a 256k")
+    let both = args_for(Recipe { trim: true, split_chapters: true, sponsor: .Remove })
+    assert pair(both, "--postprocessor-args", "SplitChapters+ffmpeg_o:-crf 18 -b:a 256k")
+    assert has(both, "ModifyChapters+ffmpeg_o:-crf 18 -b:a 256k")
+    assert !has(args_for(Recipe { split_chapters: true, sponsor: .Remove }), "--postprocessor-args")
+}
+
+test "chapters split into files named after the template" {
+    let a = args_for(Recipe { split_chapters: true, template: "{uploader}/{title}" })
+    assert has(a, "--split-chapters")
+    assert has(a, "chapter:%(uploader,channel,uploader_id|Unknown)s/%(title|Untitled)s - %(section_number)02d %(section_title|Chapter)s.%(ext)s")
+    assert count(a, "-o") == 2
+    let off = args_for(Recipe {})
+    assert !has(off, "--split-chapters") && count(off, "-o") == 1
+}
+
+// Subtitles.
+
+test "embedded subtitles are written, converted and embedded" {
+    let a = args_for(Recipe { subs: .Embed, sub_langs: "en,ja" })
+    assert has(a, "--write-subs")
+    assert pair(a, "--sub-langs", "en,ja")
+    assert has(a, "--embed-subs") && !has(a, "--no-embed-subs")
+    assert pair(a, "--convert-subs", "srt")
+    assert !has(a, "--write-auto-subs")
+}
+
+test "sidecar subtitles are written beside the file" {
+    let a = args_for(Recipe { subs: .Sidecar })
+    assert has(a, "--write-subs")
+    assert has(a, "--no-embed-subs") && !has(a, "--embed-subs")
+    assert pair(a, "--sub-langs", "en")
+}
+
+test "no subtitle options when subtitles are off" {
+    let a = args_for(Recipe { subs: .Off, auto_subs: true, sub_langs: "en,ja" })
+    for flag in ["--write-subs", "--write-auto-subs", "--sub-langs", "--embed-subs", "--no-embed-subs", "--convert-subs"] {
+        assert !has(a, flag)
+    }
+}
+
+test "auto-generated subtitles are asked for only when wanted" {
+    assert has(args_for(Recipe { subs: .Embed, auto_subs: true }), "--write-auto-subs")
+    assert !has(args_for(Recipe { subs: .Embed }), "--write-auto-subs")
+}
+
+test "the subtitle format is converted to" {
+    assert pair(args_for(Recipe { subs: .Sidecar, sub_format: .Srt }), "--convert-subs", "srt")
+    assert pair(args_for(Recipe { subs: .Sidecar, sub_format: .Vtt }), "--convert-subs", "vtt")
+    assert pair(args_for(Recipe { subs: .Sidecar, sub_format: .Ass }), "--convert-subs", "ass")
+}
+
+test "subtitle languages are tidied, and empty means English" {
+    assert pair(args_for(Recipe { subs: .Embed, sub_langs: " en , pt-BR " }), "--sub-langs", "en,pt-BR")
+    assert pair(args_for(Recipe { subs: .Embed, sub_langs: "" }), "--sub-langs", "en")
+}
+
+test "audio cannot embed subtitles but can keep them beside the file" {
+    assert !has(args_for(Recipe { kind: .Audio, subs: .Embed }), "--write-subs")
+    assert has(args_for(Recipe { kind: .Audio, subs: .Sidecar }), "--write-subs")
+}
+
+// Extras.
+
+test "the thumbnail is embedded when asked and when the file can hold one" {
+    assert has(args_for(Recipe { embed_thumbnail: true }), "--embed-thumbnail")
+    assert !has(args_for(Recipe {}), "--embed-thumbnail")
+    assert has(args_for(Recipe { kind: .Audio, sound: .Mp3, embed_thumbnail: true }), "--embed-thumbnail")
+    assert !has(args_for(Recipe { kind: .Audio, sound: .Wav, embed_thumbnail: true }), "--embed-thumbnail")
+    assert !has(args_for(Recipe { container: .Webm, embed_thumbnail: true }), "--embed-thumbnail")
+    assert !has(args_for(Recipe { encode: .ProResProxy, embed_thumbnail: true }), "--embed-thumbnail")
+}
+
+test "an embedded thumbnail steers an open container away from WebM" {
+    assert pair(args_for(Recipe { embed_thumbnail: true }), "--merge-output-format", "mp4/mkv")
+    assert !has(args_for(Recipe { embed_thumbnail: true }), "--remux-video")
+    assert pair(args_for(Recipe { embed_thumbnail: true, container: .Mkv }), "--merge-output-format", "mkv")
+}
+
+test "the thumbnail is saved as a JPEG when asked" {
+    let a = args_for(Recipe { save_thumbnail: true })
+    assert has(a, "--write-thumbnail")
+    assert pair(a, "--convert-thumbnails", "jpg")
+    assert !has(args_for(Recipe {}), "--write-thumbnail") && !has(args_for(Recipe {}), "--convert-thumbnails")
+}
+
+test "metadata and chapters are embedded each on their own" {
+    let both = args_for(Recipe { embed_metadata: true, embed_chapters: true })
+    assert has(both, "--embed-metadata") && !has(both, "--no-embed-chapters")
+    let meta = args_for(Recipe { embed_metadata: true, embed_chapters: false })
+    assert has(meta, "--embed-metadata") && has(meta, "--no-embed-chapters")
+    let chapters = args_for(Recipe { embed_metadata: false, embed_chapters: true })
+    assert !has(chapters, "--embed-metadata") && has(chapters, "--embed-chapters")
+    let none = args_for(Recipe { embed_metadata: false, embed_chapters: false })
+    assert !has(none, "--embed-metadata") && !has(none, "--embed-chapters") && !has(none, "--no-embed-chapters")
+}
+
+test "SponsorBlock marks, removes or stays out of it" {
+    let mark = args_for(Recipe { sponsor: .Mark })
+    assert pair(mark, "--sponsorblock-mark", "all") && !has(mark, "--sponsorblock-remove")
+    let remove = args_for(Recipe { sponsor: .Remove })
+    assert pair(remove, "--sponsorblock-remove", "sponsor,selfpromo,interaction") && !has(remove, "--sponsorblock-mark")
+    let off = args_for(Recipe {})
+    assert !has(off, "--sponsorblock-mark") && !has(off, "--sponsorblock-remove")
+}
+
+test "a live stream can be taken from its start" {
+    assert has(args_for(Recipe { live_from_start: true }), "--live-from-start")
+    assert !has(args_for(Recipe {}), "--live-from-start")
+}
+
+// Network.
+
+test "the speed limit is given in bytes a second" {
+    assert pair(args_for(Recipe { limit_kbps: 8000 }), "--limit-rate", "1000000")
+    assert pair(args_for(Recipe { limit_kbps: 1 }), "--limit-rate", "125")
+    assert !has(args_for(Recipe {}), "--limit-rate")
+}
+
+test "an absurd speed limit cannot overflow" {
+    assert pair(args_for(Recipe { limit_kbps: 18446744073709551615 }), "--limit-rate", "12500000000")
+}
+
+test "the proxy is passed when set" {
+    assert pair(args_for(Recipe { proxy: " socks5://127.0.0.1:1080 " }), "--proxy", "socks5://127.0.0.1:1080")
+    assert !has(args_for(Recipe {}), "--proxy")
+    assert !has(args_for(Recipe { proxy: "  " }), "--proxy")
+}
+
+test "retries cover both the download and its pieces" {
+    let a = args_for(Recipe { retries: 3 })
+    assert pair(a, "--retries", "3") && pair(a, "--fragment-retries", "3")
+    let zero = args_for(Recipe { retries: 0 })
+    assert pair(zero, "--retries", "0") && pair(zero, "--fragment-retries", "0")
+    assert pair(args_for(Recipe {}), "--retries", "10")
+}
+
+test "cookies come from the chosen browser" {
+    for b in [(Browser.Safari, "safari"), (Browser.Chrome, "chrome"), (Browser.Firefox, "firefox"), (Browser.Brave, "brave"),
+        (Browser.Edge, "edge"), (Browser.Vivaldi, "vivaldi"), (Browser.Opera, "opera")] {
+        assert pair(args_for(Recipe { cookies: b.0 }), "--cookies-from-browser", b.1)
+        assert cookie_browser(b.0) == .Some(b.1.clone())
+    }
+    assert !has(args_for(Recipe {}), "--cookies-from-browser")
+}
+
+test "Arc's cookies cannot be read, so nothing is asked" {
+    assert cookie_browser(.Arc) is .None
+    assert !has(args_for(Recipe { cookies: .Arc }), "--cookies-from-browser")
+}
+
+test "a polite pause sleeps between requests and downloads" {
+    let a = args_for(Recipe { sleep_s: 5 })
+    assert pair(a, "--sleep-requests", "1") && pair(a, "--sleep-interval", "5")
+    let off = args_for(Recipe {})
+    assert !has(off, "--sleep-requests") && !has(off, "--sleep-interval")
+}
+
+test "pieces are fetched side by side, within reason" {
+    assert pair(args_for(Recipe { fragments: 8 }), "--concurrent-fragments", "8")
+    assert pair(args_for(Recipe { fragments: 500 }), "--concurrent-fragments", "16")
+    assert !has(args_for(Recipe { fragments: 1 }), "--concurrent-fragments")
+    assert !has(args_for(Recipe { fragments: 0 }), "--concurrent-fragments")
+    assert pair(args_for(Recipe {}), "--concurrent-fragments", "4")
+}
+
+// Extra arguments.
+
+test "extra arguments go in just before the link" {
+    let a = args_for(Recipe { extra: "--no-mtime --socket-timeout 20" })
+    let n = a.len()
+    assert a[n - 5] == "--no-mtime" && a[n - 4] == "--socket-timeout" && a[n - 3] == "20" && a[n - 2] == "--"
+}
+
+test "refused extra arguments are left out whole" {
+    assert args_for(Recipe { extra: "--no-mtime -o /tmp/x" }) == args_for(Recipe {})
+    assert args_for(Recipe { extra: "--no-mtime 'oops" }) == args_for(Recipe {})
+    assert args_for(Recipe { extra: "https://other.example/video" }) == args_for(Recipe {})
+}
+
+test "extra text splits on spaces, tabs and line breaks" {
+    assert accepted("") == []
+    assert accepted("   ") == []
+    assert accepted("--no-mtime") == ["--no-mtime"]
+    assert accepted("  --no-mtime \t --no-part\n-k ") == ["--no-mtime", "--no-part", "-k"]
+}
+
+test "quotes group words and vanish" {
+    assert accepted("--match-filters 'duration > 60'") == ["--match-filters", "duration > 60"]
+    assert accepted("--match-filters \"duration > 60\"") == ["--match-filters", "duration > 60"]
+    assert accepted("--user'name' a\"b c\"d") == ["--username", "ab cd"]
+    assert accepted("--username ''") == ["--username", ""]
+    assert accepted("--username \"it's\"") == ["--username", "it's"]
+    assert accepted("--username 'say \"hi\"'") == ["--username", "say \"hi\""]
+}
+
+test "a backslash keeps the next character" {
+    assert accepted("--username a\\ b") == ["--username", "a b"]
+    assert accepted("--username a\\'b") == ["--username", "a'b"]
+    assert accepted("--username \"a\\\"b\"") == ["--username", "a\"b"]
+    assert accepted("--username \"a\\\\b\"") == ["--username", "a\\b"]
+    assert accepted("--username \"a\\nb\"") == ["--username", "a\\nb"]
+    assert accepted("--username 'a\\b'") == ["--username", "a\\b"]
+}
+
+test "text that is not ASCII survives the split" {
+    assert accepted("--username 'José 動画'") == ["--username", "José 動画"]
+}
+
+test "an open quote or a dangling backslash is refused" {
+    assert refusal("--username 'abc") == "A quote is not closed."
+    assert refusal("--username \"abc") == "A quote is not closed."
+    assert refusal("--no-mtime \\") == "Ends with a lone backslash."
+}
+
+test "options that move or rename the file are refused" {
+    assert refusal("-o x") == "Leech sets -o itself."
+    assert refusal("--output x") == "Leech sets --output itself."
+    assert refusal("--output=x") == "Leech sets --output itself."
+    assert refusal("-P /tmp") == "Leech sets -P itself."
+    assert refusal("--paths /tmp") == "Leech sets --paths itself."
+    assert refusal("-ofoo") == "Leech sets -o itself."
+}
+
+test "options that silence or reshape progress are refused" {
+    for bad in ["--progress-template x", "--no-progress", "--newline", "--no-newline", "-q", "--quiet", "--print title", "-O title",
+        "--print-to-file a b", "--color always", "--print-traffic"] {
+        assert refusal(bad).starts_with("Leech sets ")
+    }
+}
+
+test "options that stop the download from happening are refused" {
+    for bad in ["-j", "-J", "--dump-json", "--dump-single-json", "-s", "--simulate", "--skip-download", "--no-download", "-F",
+        "--list-formats", "--list-subs", "--list-thumbnails", "--get-url", "-g", "-e", "--get-filename", "--help", "-h", "--version",
+        "-U", "--update", "--update-to nightly", "--dump-user-agent"] {
+        assert refusal(bad).starts_with("Leech sets ")
+    }
+}
+
+test "options that add links, run programs or load other settings are refused" {
+    for bad in ["-a list.txt", "--batch-file list.txt", "--exec 'rm -rf x'", "--exec=echo", "--exec-before-download x",
+        "--config-locations ~/x", "--netrc-cmd x", "--ffmpeg-location /x", "--load-info-json x.json", "--alias a b",
+        "--plugin-dirs /x", "--yes-playlist", "--flat-playlist"] {
+        assert refusal(bad).starts_with("Leech sets ")
+    }
+}
+
+test "a refused option hiding in a bundle of short ones is still refused" {
+    assert refusal("-kq") == "Leech sets -q itself."
+    assert refusal("-xs") == "Leech sets -s itself."
+    assert refusal("-4o x") == "Leech sets -o itself."
+    assert accepted("-k4") == ["-k4"]
+    assert accepted("-N4") == ["-N4"]
+    assert accepted("-fo") == ["-fo"]
+}
+
+test "a loose word is refused: it would be a second link" {
+    assert refusal("https://example.com/v") == "“https://example.com/v” is not an option."
+    assert refusal("--no-mtime https://example.com/v") == "“https://example.com/v” is not an option."
+    assert refusal("--username a b") == "“b” is not an option."
+    assert refusal("--username=a b") == "“b” is not an option."
+    assert refusal("--some-new-flag value") == "“value” is not an option."
+    assert refusal("-") == "“-” is not an option."
+    assert refusal("''") == "“” is not an option."
+}
+
+test "the separator is refused: everything after it would be a link" {
+    assert refusal("--") == "“--” is not allowed."
+    assert refusal("--no-mtime -- -x") == "“--” is not allowed."
+}
+
+test "an option's value may be anything, even dashes" {
+    assert accepted("--sponsorblock-mark -preview") == ["--sponsorblock-mark", "-preview"]
+    assert accepted("--download-sections *-30-inf") == ["--download-sections", "*-30-inf"]
+    assert accepted("-f -o") == ["-f", "-o"]
+    assert accepted("--username --output") == ["--username", "--output"]
+    assert accepted("--extractor-args youtube:player_client=web --socket-timeout=5") == ["--extractor-args", "youtube:player_client=web", "--socket-timeout=5"]
+    assert accepted("-N 2 -r 1M -f 22") == ["-N", "2", "-r", "1M", "-f", "22"]
+}
+
+test "an option left without its value is refused" {
+    assert refusal("--socket-timeout") == "--socket-timeout needs a value."
+    assert refusal("--no-mtime -f") == "-f needs a value."
+}
+
+test "a line break inside a value is refused" {
+    assert refusal("--username 'a\nb'") == "Line breaks are not allowed."
+    assert refusal("'--no-mtime\n'") == "Line breaks are not allowed."
+}
+
+test "a long word is shortened in the message" {
+    let why = refusal("https://example.com/a/very/long/path/that/goes/on/and/on")
+    assert why == "“https://example.com/a/ve…” is not an option."
+}
+
+// Looking a link up.
+
+test "a look-up asks for JSON and downloads nothing" {
+    let a = info_args(URL, Recipe {}, tools())
+    assert a == ["--dump-single-json", "--flat-playlist", "--no-warnings", "--ignore-config", "--no-colors", "--", URL]
+}
+
+test "a look-up uses the same cookies and proxy as the download" {
+    let a = info_args(URL, Recipe { cookies: .Firefox, proxy: "http://p:1" }, tools())
+    assert pair(a, "--cookies-from-browser", "firefox") && pair(a, "--proxy", "http://p:1")
+    assert a[a.len() - 2] == "--" && a[a.len() - 1] == URL
+    let odd = info_args("-J", Recipe {}, tools())
+    assert odd[odd.len() - 2] == "--" && odd[odd.len() - 1] == "-J"
+}
+
+// ffprobe.
+
+priv const PROBED: str = "{\"streams\":[{\"index\":0,\"codec_name\":\"vp9\",\"codec_type\":\"video\",\"width\":1920,\"height\":1080,\"r_frame_rate\":\"30000/1001\",\"avg_frame_rate\":\"30000/1001\",\"disposition\":{\"default\":1,\"attached_pic\":0}},{\"index\":1,\"codec_name\":\"opus\",\"codec_type\":\"audio\",\"sample_rate\":\"48000\",\"avg_frame_rate\":\"0/0\"}],\"format\":{\"format_name\":\"matroska,webm\",\"duration\":\"19.0\"}}"
+
+test "ffprobe is asked for JSON about streams and format" {
+    assert probe_args("/dl/a.mp4") == ["-v", "error", "-print_format", "json", "-show_streams", "-show_format", "/dl/a.mp4"]
+    assert probe_args("-odd.mp4")[6] == "./-odd.mp4"
+}
+
+test "a probe reads codecs, height and frame rate" {
+    let p = parse_probe(PROBED)
+    assert p.has_video && p.has_audio
+    assert p.vcodec == "vp9"
+    assert p.acodec == "opus"
+    assert p.height == 1080
+    assert p.fps > 29.96 && p.fps < 29.98
+}
+
+test "a probe of sound alone has no picture" {
+    let p = parse_probe("{\"streams\":[{\"codec_name\":\"mp3\",\"codec_type\":\"audio\"}]}")
+    assert !p.has_video && p.has_audio
+    assert p.acodec == "mp3" && p.vcodec == "" && p.height == 0 && p.fps == 0.0
+}
+
+test "a cover picture is not a picture" {
+    let p = parse_probe("{\"streams\":[{\"codec_name\":\"aac\",\"codec_type\":\"audio\"},{\"codec_name\":\"png\",\"codec_type\":\"video\",\"height\":360,\"avg_frame_rate\":\"0/0\",\"disposition\":{\"attached_pic\":1}}]}")
+    assert !p.has_video && p.has_audio && p.vcodec == ""
+    let q = parse_probe("{\"streams\":[{\"codec_name\":\"mjpeg\",\"codec_type\":\"video\",\"disposition\":{\"attached_pic\":1}},{\"codec_name\":\"h264\",\"codec_type\":\"video\",\"height\":720,\"avg_frame_rate\":\"25/1\"}]}")
+    assert q.has_video && q.vcodec == "h264" && q.height == 720 && q.fps == 25.0
+}
+
+test "the first picture and the first sound are the ones described" {
+    let p = parse_probe("{\"streams\":[{\"codec_name\":\"h264\",\"codec_type\":\"video\",\"height\":720},{\"codec_name\":\"hevc\",\"codec_type\":\"video\",\"height\":2160},{\"codec_name\":\"aac\",\"codec_type\":\"audio\"},{\"codec_name\":\"ac3\",\"codec_type\":\"audio\"}]}")
+    assert p.vcodec == "h264" && p.height == 720 && p.acodec == "aac"
+}
+
+test "a frame rate falls back to the nominal one" {
+    let p = parse_probe("{\"streams\":[{\"codec_name\":\"h264\",\"codec_type\":\"video\",\"avg_frame_rate\":\"0/0\",\"r_frame_rate\":\"60/1\"}]}")
+    assert p.fps == 60.0
+}
+
+test "a broken probe gives nothing rather than failing" {
+    for bad in ["", "not json", "{", "[]", "{}", "{\"streams\":3}", "{\"streams\":[1,\"x\",null,{}]}",
+        "{\"streams\":[{\"codec_type\":\"video\",\"height\":\"tall\",\"avg_frame_rate\":\"x/y\",\"disposition\":7}]}"] {
+        let p = parse_probe(bad)
+        assert p.vcodec == "" && p.acodec == "" && p.height == 0 && p.fps == 0.0 && !p.has_audio
+    }
+}
+
+// ffmpeg.
+
+priv fn probe(vcodec: str, acodec: str) -> Probe {
+    Probe { vcodec: vcodec.clone(), acodec: acodec.clone(), fps: 30.0, height: 1080, has_video: !vcodec.is_empty(), has_audio: !acodec.is_empty() }
+}
+
+priv fn convert(r: Recipe, p: Probe, input: str) -> Vec<str> {
+    convert_args(r, p, input, converted_path(r, input)) ?? []
+}
+
+test "nothing to do when the picture is kept and the sound is not leveled" {
+    for p in [probe("vp9", "opus"), probe("h264", "aac"), probe("av1", ""), probe("", "mp3")] {
+        assert convert_args(Recipe {}, p, "/dl/a.webm", "/dl/a (edit).webm") is .None
+        assert convert_args(Recipe { constant_fps: true }, p, "/dl/a.webm", "/dl/a (edit).webm") is .None
+    }
+    assert convert_args(Recipe { kind: .Audio, sound: .Mp3 }, probe("", "mp3"), "/dl/a.mp3", "/dl/a (edit).mp3") is .None
+}
+
+test "every convert starts the same way and names input and output apart" {
+    let a = convert(Recipe { encode: .H264 }, probe("vp9", "opus"), "/dl/My Clip.webm")
+    assert a.slice(0, 10) == ["-hide_banner", "-nostdin", "-y", "-v", "error", "-progress", "pipe:1", "-nostats", "-i", "/dl/My Clip.webm"]
+    assert a[a.len() - 1] == "/dl/My Clip.mp4"
+    for word in a { assert !word.contains("\n") }
+}
+
+test "H.264 is left alone when the file is already H.264 with AAC" {
+    assert convert_args(Recipe { encode: .H264 }, probe("h264", "aac"), "/dl/a.mp4", "/dl/a (edit).mp4") is .None
+    assert convert_args(Recipe { encode: .H264 }, probe("h264", ""), "/dl/a.mp4", "/dl/a (edit).mp4") is .None
+}
+
+test "H.264 re-encodes a foreign picture and sound with editor-friendly settings" {
+    let a = convert(Recipe { encode: .H264 }, probe("vp9", "opus"), "/dl/a.mp4")
+    assert pair(a, "-c:v", "libx264") && pair(a, "-crf", "18") && pair(a, "-preset", "medium") && pair(a, "-pix_fmt", "yuv420p")
+    assert pair(a, "-c:a", "aac") && pair(a, "-b:a", "256k")
+    assert pair(a, "-movflags", "+faststart")
+    assert pair(a, "-map", "0:V") && has(a, "0:a?") && has(a, "0:s?")
+    assert pair(a, "-map_metadata", "0") && pair(a, "-map_chapters", "0")
+    assert !has(a, "-fps_mode") && !has(a, "-af")
+    assert a[a.len() - 1] == "/dl/a (edit).mp4"
+}
+
+test "H.264 copies the picture when only the sound is wrong" {
+    let a = convert(Recipe { encode: .H264 }, probe("h264", "opus"), "/dl/a.mp4")
+    assert pair(a, "-c:v", "copy") && pair(a, "-c:a", "aac")
+    assert !has(a, "libx264") && !has(a, "-crf")
+    assert pair(a, "-map", "0:v")
+}
+
+test "H.264 copies the sound when only the picture is wrong" {
+    let a = convert(Recipe { encode: .H264 }, probe("av1", "aac"), "/dl/a.mp4")
+    assert pair(a, "-c:v", "libx264") && pair(a, "-c:a", "copy")
+    assert !has(a, "-b:a")
+}
+
+test "HEVC does the same with its own codec and Apple's tag" {
+    assert convert_args(Recipe { encode: .Hevc }, probe("hevc", "aac"), "/dl/a.mp4", "/dl/a (edit).mp4") is .None
+    let a = convert(Recipe { encode: .Hevc }, probe("h264", "opus"), "/dl/a.mp4")
+    assert pair(a, "-c:v", "libx265") && pair(a, "-tag:v", "hvc1") && pair(a, "-c:a", "aac") && pair(a, "-pix_fmt", "yuv420p")
+    let sound = convert(Recipe { encode: .Hevc }, probe("hevc", "opus"), "/dl/a.mp4")
+    assert pair(sound, "-c:v", "copy") && pair(sound, "-tag:v", "hvc1") && pair(sound, "-c:a", "aac")
+    let picture = convert(Recipe { encode: .Hevc }, probe("vp9", "aac"), "/dl/a.mp4")
+    assert pair(picture, "-c:v", "libx265") && pair(picture, "-c:a", "copy")
+    assert !has(convert(Recipe { encode: .Hevc, container: .Mkv }, probe("vp9", "aac"), "/dl/a.webm"), "-tag:v")
+}
+
+test "ProRes always encodes, with PCM sound, into a MOV" {
+    for p in [probe("h264", "aac"), probe("vp9", "opus"), probe("prores", "pcm_s16le")] {
+        let proxy = convert(Recipe { encode: .ProResProxy }, p, "/dl/a.mkv")
+        assert pair(proxy, "-c:v", "prores_ks") && pair(proxy, "-profile:v", "0") && pair(proxy, "-c:a", "pcm_s16le")
+        assert pair(proxy, "-pix_fmt", "yuv422p10le") && pair(proxy, "-movflags", "+faststart")
+        assert proxy[proxy.len() - 1] == "/dl/a.mov"
+        assert !has(proxy, "-b:a") && !has(proxy, "-crf")
+        let full = convert(Recipe { encode: .ProRes422 }, p, "/dl/a.mkv")
+        assert pair(full, "-c:v", "prores_ks") && pair(full, "-profile:v", "2") && pair(full, "-c:a", "pcm_s16le")
+    }
+    let silent = convert(Recipe { encode: .ProResProxy }, probe("vp9", ""), "/dl/a.mkv")
+    assert pair(silent, "-c:v", "prores_ks") && pair(silent, "-c:a", "copy")
+}
+
+test "a constant frame rate forces a picture encode at a standard rate" {
+    let a = convert(Recipe { encode: .H264, constant_fps: true }, probe("h264", "aac"), "/dl/a.mp4")
+    assert pair(a, "-c:v", "libx264") && pair(a, "-fps_mode", "cfr") && pair(a, "-r", "30") && pair(a, "-c:a", "copy")
+    let hevc = convert(Recipe { encode: .Hevc, constant_fps: true }, probe("hevc", "aac"), "/dl/a.mp4")
+    assert pair(hevc, "-c:v", "libx265") && pair(hevc, "-fps_mode", "cfr")
+    let pro = convert(Recipe { encode: .ProResProxy, constant_fps: true }, probe("h264", "aac"), "/dl/a.mkv")
+    assert pair(pro, "-fps_mode", "cfr") && pair(pro, "-r", "30")
+    assert !has(convert(Recipe { encode: .ProResProxy }, probe("h264", "aac"), "/dl/a.mkv"), "-fps_mode")
+}
+
+test "odd frame rates snap to the nearest standard one" {
+    let cases: Vec<(f64, str)> = [(23.976, "24000/1001"), (23.98, "24000/1001"), (24.0, "24"), (25.0, "25"), (29.97, "30000/1001"), (29.9, "30000/1001"),
+        (30.0, "30"), (30.2, "30"), (50.0, "50"), (59.94, "60000/1001"), (60.0, "60"), (59.7, "60000/1001"), (15.0, "15"), (120.0, "120"),
+        (12.5, "13"), (0.0, "30")]
+    for c in cases {
+        let p = Probe { fps: c.0, ..probe("vp9", "aac") }
+        assert pair(convert(Recipe { encode: .H264, constant_fps: true }, p, "/dl/a.mp4"), "-r", c.1)
+    }
+}
+
+test "leveling a video re-encodes only its sound" {
+    let a = convert(Recipe { normalize: true }, probe("vp9", "opus"), "/dl/a.webm")
+    assert pair(a, "-af", "loudnorm=I=-16:TP=-1.5:LRA=11") && pair(a, "-ar", "48000")
+    assert pair(a, "-c:v", "copy") && pair(a, "-c:a", "libopus") && pair(a, "-b:a", "160k")
+    assert a[a.len() - 1] == "/dl/a (edit).webm"
+    let mp4 = convert(Recipe { normalize: true }, probe("h264", "aac"), "/dl/a.mp4")
+    assert pair(mp4, "-c:v", "copy") && pair(mp4, "-c:a", "aac") && has(mp4, "-af")
+    assert convert_args(Recipe { normalize: true }, probe("h264", ""), "/dl/a.mp4", "/dl/a (edit).mp4") is .None
+}
+
+test "leveling joins a re-encode when there is one" {
+    let a = convert(Recipe { encode: .H264, normalize: true }, probe("h264", "aac"), "/dl/a.mp4")
+    assert pair(a, "-c:v", "copy") && pair(a, "-c:a", "aac") && has(a, "-af")
+    let pro = convert(Recipe { encode: .ProRes422, normalize: true }, probe("h264", "aac"), "/dl/a.mkv")
+    assert pair(pro, "-c:a", "pcm_s16le") && has(pro, "-af")
+}
+
+test "leveling audio re-encodes in the file's own format" {
+    for c in [("mp3", "libmp3lame"), ("m4a", "aac"), ("wav", "pcm_s16le"), ("flac", "flac"), ("opus", "libopus"), ("webm", "libopus")] {
+        let r = Recipe { kind: .Audio, normalize: true }
+        let a = convert(r, probe("", "whatever"), "/dl/a.${c.0}")
+        assert pair(a, "-af", "loudnorm=I=-16:TP=-1.5:LRA=11")
+        assert pair(a, "-c:a", c.1)
+        assert has(a, "-vn") && pair(a, "-map", "0:a")
+        assert a[a.len() - 1] == "/dl/a (edit).${c.0}"
+    }
+}
+
+test "the chosen bit rate is used wherever sound is encoded" {
+    assert pair(convert(Recipe { encode: .H264, sound_kbps: 192 }, probe("vp9", "opus"), "/dl/a.mp4"), "-b:a", "192k")
+    assert pair(convert(Recipe { kind: .Audio, normalize: true, sound_kbps: 320 }, probe("", "mp3"), "/dl/a.mp3"), "-b:a", "320k")
+    assert !has(convert(Recipe { kind: .Audio, normalize: true, sound_kbps: 320 }, probe("", "pcm_s16le"), "/dl/a.wav"), "-b:a")
+}
+
+test "a right file in the wrong container is copied across" {
+    let a = convert(Recipe { encode: .H264, container: .Mov }, probe("h264", "aac"), "/dl/a.mp4")
+    assert pair(a, "-c:v", "copy") && pair(a, "-c:a", "copy")
+    assert a[a.len() - 1] == "/dl/a.mov"
+}
+
+test "subtitles are carried in the form the container takes" {
+    assert pair(convert(Recipe { encode: .H264 }, probe("vp9", "opus"), "/dl/a.mkv"), "-c:s", "mov_text")
+    assert pair(convert(Recipe { encode: .ProResProxy }, probe("vp9", "opus"), "/dl/a.mkv"), "-c:s", "mov_text")
+    assert pair(convert(Recipe { encode: .H264, container: .Mkv }, probe("vp9", "opus"), "/dl/a.mkv"), "-c:s", "copy")
+    assert pair(convert(Recipe { encode: .H264, container: .Mkv }, probe("vp9", "opus"), "/dl/a.mp4"), "-c:s", "srt")
+}
+
+test "audio-only recipes ignore the picture settings" {
+    assert convert_args(Recipe { kind: .Audio, encode: .ProResProxy, constant_fps: true }, probe("", "mp3"), "/dl/a.mp3", "/dl/a (edit).mp3") is .None
+    assert convert_args(Recipe { encode: .H264 }, probe("", "opus"), "/dl/a.opus", "/dl/a (edit).opus") is .None
+}
+
+test "paths that start with a dash cannot be read as options" {
+    let a = convert_args(Recipe { encode: .H264 }, probe("vp9", "opus"), "-in.webm", "-out.mp4") ?? []
+    assert pair(a, "-i", "./-in.webm")
+    assert a[a.len() - 1] == "./-out.mp4"
+}
+
+test "the converted file sits beside the download with the right extension" {
+    assert converted_path(Recipe { encode: .H264 }, "/dl/a.webm") == "/dl/a.mp4"
+    assert converted_path(Recipe { encode: .Hevc, container: .Mkv }, "/dl/a.webm") == "/dl/a.mkv"
+    assert converted_path(Recipe { encode: .H264, container: .Mov }, "/dl/a.mp4") == "/dl/a.mov"
+    assert converted_path(Recipe { encode: .H264, container: .Webm }, "/dl/a.webm") == "/dl/a.mp4"
+    assert converted_path(Recipe { encode: .ProResProxy }, "/dl/a.mkv") == "/dl/a.mov"
+    assert converted_path(Recipe { encode: .ProRes422, container: .Mp4 }, "/dl/My Clip [x].mkv") == "/dl/My Clip [x].mov"
+}
+
+test "a converted file never lands on top of the download" {
+    assert converted_path(Recipe { encode: .H264 }, "/dl/a.mp4") == "/dl/a (edit).mp4"
+    assert converted_path(Recipe { encode: .H264 }, "/dl/a.MP4") == "/dl/a (edit).mp4"
+    assert converted_path(Recipe { encode: .ProResProxy }, "/dl/a.mov") == "/dl/a (edit).mov"
+    assert converted_path(Recipe { normalize: true }, "/dl/a.webm") == "/dl/a (edit).webm"
+    assert converted_path(Recipe { kind: .Audio, normalize: true }, "/dl/a.mp3") == "/dl/a (edit).mp3"
+    assert converted_path(Recipe { kind: .Audio, encode: .ProResProxy }, "/dl/a.wav") == "/dl/a (edit).wav"
+}
+
+test "odd file names still get a sensible converted name" {
+    assert converted_path(Recipe { encode: .H264 }, "/dl.d/clip") == "/dl.d/clip.mp4"
+    assert converted_path(Recipe { normalize: true }, "/dl.d/clip") == "/dl.d/clip (edit)"
+    assert converted_path(Recipe { encode: .H264 }, "/dl/v1.2 final.webm") == "/dl/v1.2 final.mp4"
+    assert converted_path(Recipe { encode: .H264 }, "/dl/動画.webm") == "/dl/動画.mp4"
+    assert converted_path(Recipe { encode: .H264 }, "clip.") == "clip..mp4"
+}
+
+// Copying the command.
+
+test "plain words are copied as they are" {
+    assert command_line("yt-dlp", ["--no-playlist", "-f", "ba/b", "-P", "/Users/me/Movies", "--limit-rate", "125"]) == "yt-dlp --no-playlist -f ba/b -P /Users/me/Movies --limit-rate 125"
+    assert command_line("yt-dlp", []) == "yt-dlp"
+}
+
+test "anything a shell would chew on is quoted" {
+    assert command_line("yt-dlp", ["-f", "bv*+ba/b"]) == "yt-dlp -f 'bv*+ba/b'"
+    assert command_line("yt-dlp", ["-o", "%(title|Untitled)s.%(ext)s"]) == "yt-dlp -o '%(title|Untitled)s.%(ext)s'"
+    assert command_line("yt-dlp", ["https://www.youtube.com/watch?v=a&t=1"]) == "yt-dlp 'https://www.youtube.com/watch?v=a&t=1'"
+    assert command_line("yt-dlp", ["a b", "$$HOME", "`id`", "a;b", "~", "!", "#x", "a\\b", "\"q\""]) == "yt-dlp 'a b' '$$HOME' '`id`' 'a;b' '~' '!' '#x' 'a\\b' '\"q\"'"
+    assert command_line("yt-dlp", ["動画"]) == "yt-dlp '動画'"
+}
+
+test "an empty word and a single quote survive" {
+    assert command_line("yt-dlp", ["--username", ""]) == "yt-dlp --username ''"
+    assert command_line("yt-dlp", ["it's"]) == "yt-dlp 'it'\\''s'"
+    assert command_line("yt-dlp", ["'"]) == "yt-dlp ''\\'''"
+}
+
+test "the program's own path is quoted too" {
+    assert command_line("/Applications/My Apps/yt-dlp", ["-x"]) == "'/Applications/My Apps/yt-dlp' -x"
+}
+
+test "the copied command splits back into the same words" {
+    for r in presets() {
+        let a = args_for(Recipe { extra: "--match-filters 'duration > 60 & title ~= \"it'\\''s\"'", template: "{title} 100% $$x", ..r.clone() })
+        let line = command_line("yt-dlp", a)
+        let back = match words(line) {
+            .Ok(w) => w
+            .Err(_) => []
+        }
+        assert back.len() == a.len() + 1
+        for i in 0..a.len() { assert back[i + 1] == a[i] }
+    }
+}
