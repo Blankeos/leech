@@ -38,6 +38,10 @@ pub enum Todo {
     SaveQueue
     SaveHistory
     Cue(u64)
+    /// Read the clipboard and add its links.
+    Paste
+    /// Tell the person, outside the window: a title and a line.
+    Tell(str, str)
     Quit
 }
 
@@ -102,6 +106,14 @@ pub struct App {
     calm: bool = false
     image: ui.ImageId = ui.ImageId.none()
     thumbs: Map<u64, ui.ImageId> = Map.new()
+    /// A playlist that was pasted and is being picked from.
+    list_title: str = ""
+    list_items: Vec<Entry> = []
+    list_ticks: Vec<bool> = []
+    list_recipe: Recipe = Recipe {}
+    list_go: bool = false
+    /// Seconds since 1970, for the history.
+    today: u64 = 0
 }
 
 pub fn App.new(move settings: Settings, move list: Vec<Recipe>, move q: Queue) -> App {
@@ -226,12 +238,19 @@ priv fn act(mut a: App, what: Act) {
 
 pub fn App.press(mut a: App, msg: Msg) {
     match msg {
-        .Typed(s) => a.url = s.clone()
+        .Typed(s) => {
+            // A whole link arriving at once was pasted: take it without waiting for Return.
+            let pasted = s.len() > a.url.len() + 7 && looks_like_url(s.trim())
+            a.url = s.clone()
+            if pasted {
+                if a.take_links(a.url.clone()) > 0 { a.url = "" }
+            }
+        }
         .Submit => {
             let n = a.take_links(a.url.clone())
             if n > 0 { a.url = "" } else if a.url.trim().len() > 0 { say(mut a, "That is not a link") }
         }
-        .Paste => {}
+        .Paste => a.todo.push(.Paste)
         .Pasted(s) => {
             let n = a.take_links(s)
             if n == 0 { say(mut a, "No link on the clipboard") }
@@ -306,6 +325,79 @@ pub fn App.press(mut a: App, msg: Msg) {
         }
         .Quit => a.todo.push(.Quit)
     }
+}
+
+/// A link has been looked up.
+pub fn App.found(mut a: App, id: u64, info: Info) {
+    if !info.is_playlist {
+        a.q.described(id, info.title, info.uploader, info.duration_s, info.thumb)
+        a.todo.push(.SaveQueue)
+        return
+    }
+    let .Some(j) = a.q.job(id) else { return }
+    if info.entries.is_empty() {
+        a.broke(id, Fault { kind: .Gone, title: "Empty playlist", hint: "There is nothing in it to download.", detail: "" })
+        return
+    }
+    a.list_go = a.q.is_eager(id)
+    let _ = a.q.remove(id)
+    a.list_title = info.title.clone()
+    a.list_items = info.entries.clone()
+    a.list_ticks = Vec.filled(info.entries.len(), true)
+    a.list_recipe = j.recipe.clone()
+    a.sheet = .Playlist
+    a.menu = ""
+}
+
+/// Adds the ticked entries of the playlist to the queue.
+pub fn App.take_list(mut a: App) -> u64 {
+    let added: u64 = 0
+    for i in 0..a.list_items.len() {
+        if !a.list_ticks[i] { continue }
+        let item = a.list_items[i].clone()
+        if item.url.len() == 0 { continue }
+        let r = a.list_recipe.clone()
+        r.template = fill_playlist(r.template, a.list_title, i + 1)
+        let known = item.title.len() > 0
+        let id = a.q.add(item.url, r, .Looking)
+        if a.list_go { a.q.go(id) }
+        if known {
+            a.q.described(id, item.title, item.uploader, item.duration_s, item.thumb)
+        } else {
+            a.todo.push(.Look(id))
+        }
+        added += 1
+    }
+    a.list_items = []
+    a.list_ticks = []
+    a.sheet = .None
+    if added > 0 { a.todo.push(.SaveQueue); a.todo.push(.Cue(CUE_DROP)) }
+    added
+}
+
+/// A download has finished and its file is at `path`.
+pub fn App.landed(mut a: App, id: u64, path: str) {
+    let .Some(j) = a.q.job(id) else { return }
+    a.q.finished(id, path)
+    a.todo.push(.Cue(CUE_DONE))
+    a.todo.push(.SaveQueue)
+    if a.settings.keep_history {
+        remember(mut a.history, Past { title: j.title.clone(), url: j.url.clone(), path: path.clone(), preset: j.recipe.name.clone(), when: a.today, bytes: j.progress.total_bytes }, 500)
+        a.todo.push(.SaveHistory)
+    }
+    if a.settings.notify {
+        let left = a.q.tally()
+        let more = left.active + left.queued
+        a.todo.push(.Tell(if j.title.len() > 0 { j.title.clone() } else { "Download finished" }, if more > 0 { "Done. ${count(more, "more", "more")} to go." } else { "Done. The queue is empty." }))
+    }
+    if a.settings.reveal { a.todo.push(.Reveal(path.clone())) }
+}
+
+/// A download has failed.
+pub fn App.broke(mut a: App, id: u64, fault: Fault) {
+    a.q.failed(id, fault)
+    a.todo.push(.Cue(CUE_FAIL))
+    a.todo.push(.SaveQueue)
 }
 
 pub const CUE_DROP: u64 = 0
