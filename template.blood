@@ -1,0 +1,126 @@
+/// Filename templates a person can read: `{uploader}/{title}` instead of yt-dlp's `%(title)s`.
+namespace leech
+
+/// One friendly token: what to type, what it stands for, and an example value for the preview.
+pub struct Token { name: str, means: str, sample: str }
+
+/// Every token a filename template understands, in the order the window lists them.
+pub fn tokens() -> Vec<Token> {
+    [
+        Token { name: "{title}", means: "Video title", sample: "Big Buck Bunny" }
+        Token { name: "{uploader}", means: "Who posted it", sample: "Blender" }
+        Token { name: "{channel}", means: "Channel name", sample: "Blender Foundation" }
+        Token { name: "{date}", means: "Upload date", sample: "2008-05-30" }
+        Token { name: "{id}", means: "Video ID", sample: "aqz-KE-bpKQ" }
+        Token { name: "{height}", means: "Picture height", sample: "1080p" }
+        Token { name: "{fps}", means: "Frames a second", sample: "30fps" }
+        Token { name: "{site}", means: "Where it came from", sample: "Youtube" }
+        Token { name: "{playlist}", means: "Playlist name", sample: "Open Movies" }
+        Token { name: "{index}", means: "Place in the playlist", sample: "03" }
+    ]
+}
+
+/// What yt-dlp is given for a token. Each has a fallback, so a missing field never prints "NA".
+priv fn field(name: str) -> Option<str> {
+    if name == "{title}" { return .Some("%(title|Untitled)s") }
+    if name == "{uploader}" { return .Some("%(uploader,channel,uploader_id|Unknown)s") }
+    if name == "{channel}" { return .Some("%(channel,uploader,uploader_id|Unknown)s") }
+    if name == "{date}" { return .Some("%(upload_date>%Y-%m-%d,release_date>%Y-%m-%d|undated)s") }
+    if name == "{id}" { return .Some("%(id)s") }
+    if name == "{height}" { return .Some("%(height&{}p|)s") }
+    if name == "{fps}" { return .Some("%(fps&{}fps|)s") }
+    if name == "{site}" { return .Some("%(extractor_key|site)s") }
+    if name == "{playlist}" { return .Some("%(playlist_title,playlist|)s") }
+    if name == "{index}" { return .Some("%(playlist_index|)02d") }
+    .None
+}
+
+priv fn sample(name: str) -> Option<str> {
+    for t in tokens() {
+        if t.name == name { return .Some(t.sample.clone()) }
+    }
+    .None
+}
+
+/// The text with line breaks and other control characters removed.
+priv fn one_line(s: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 32 || b == 127 {
+            out.push(s[start..i])
+            start = i + 1
+        }
+    }
+    out.push(s[start..s.len()])
+    out
+}
+
+/// The folders and the name of a template, without empty, `.` and `..` parts.
+priv fn segments(template: str) -> Vec<str> {
+    let clean = one_line(template).trim()
+    if clean.ends_with(".{ext}") { clean = clean[0..clean.len() - 6].trim() }
+    let parts: Vec<str> = []
+    for raw in clean.split("/") {
+        let part = raw.trim()
+        if part.is_empty() || part == "." || part == ".." { continue }
+        parts.push(part)
+    }
+    if parts.is_empty() { parts.push("{title}") }
+    parts
+}
+
+/// One path part with its tokens replaced. `filled` uses the sample values; otherwise yt-dlp's fields.
+priv fn render(part: str, filled: bool) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < part.len() {
+        let b = part.byte(at)
+        if b == '{' {
+            let close = part.find_from("}", at) ?? part.len()
+            if close < part.len() {
+                let name: view str = part[at..close + 1]
+                let known = if filled { sample(name) } else { field(name) }
+                if known is .Some(text) {
+                    out.push(text)
+                    at = close + 1
+                    continue
+                }
+            }
+        }
+        let next = at + 1
+        while next < part.len() && part.byte(next) != '{' && part.byte(next) != '%' { next += 1 }
+        if b == '%' && !filled {
+            out.push("%%")
+            out.push(part[at + 1..next])
+        } else {
+            out.push(part[at..next])
+        }
+        at = next
+    }
+    out
+}
+
+priv fn build(template: str, filled: bool) -> str {
+    let parts = [render(part, filled) for part in segments(template)]
+    std.text.join(parts, "/")
+}
+
+/// A friendly template as a yt-dlp output template, always ending in the real extension.
+pub fn to_ytdlp(template: str) -> str { "${build(template, false)}.%(ext)s" }
+
+/// The template filled with example values, to show what a file will be called.
+pub fn preview(template: str) -> str { "${build(template, true)}.mp4" }
+
+/// The text made safe to sit inside a template as plain words.
+priv fn plain(s: str) -> str {
+    one_line(s).replace("/", "-").replace("{", "(").replace("}", ")").trim()
+}
+
+/// A template with `{playlist}` and `{index}` already written in. yt-dlp never sees the playlist,
+/// because each of its videos is fetched alone, so the app fills these in itself.
+pub fn fill_playlist(template: str, playlist: str, index: u64) -> str {
+    let number = if index < 10 { "0${index}" } else { "${index}" }
+    template.replace("{playlist}", plain(playlist)).replace("{index}", number)
+}
