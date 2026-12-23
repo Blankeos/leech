@@ -1,0 +1,420 @@
+/// What Leech remembers on disk: settings, presets, the queue and the history, one small file each.
+///
+/// Loading never fails. A file that is missing or empty gives that part's default; a damaged one is
+/// first copied aside as `NAME.broken`, then whatever can still be read from it is kept.
+namespace leech
+
+priv const SETTINGS_FILE: str = "settings.json"
+priv const PRESETS_FILE: str = "presets.json"
+priv const QUEUE_FILE: str = "queue.json"
+priv const HISTORY_FILE: str = "history.json"
+
+/// The most presets kept or imported.
+pub const MAX_PRESETS: u64 = 200
+/// The most history entries read back from disk.
+pub const MAX_HISTORY: u64 = 5000
+/// The most jobs read back from disk.
+pub const MAX_JOBS: u64 = 5000
+/// The longest presets document `presets_import` reads, in bytes.
+pub const MAX_IMPORT_BYTES: u64 = 4194304
+priv const MAX_NAME_BYTES: u64 = 60
+priv const MAX_FIELD_BYTES: u64 = 2000
+
+/// One finished download, as the history shows it.
+@derive(Eq, Show, std.Json)
+pub struct Past {
+    title: str = ""
+    url: str = ""
+    /// The finished file.
+    path: str = ""
+    /// The name of the preset it was made with.
+    preset: str = ""
+    /// When it finished, in seconds since 1970.
+    when: u64 = 0
+    bytes: u64 = 0
+}
+
+/// Everything read at launch.
+@derive(Eq, Show)
+pub struct Saved {
+    settings: Settings = Settings {}
+    /// Empty when none were ever saved: the caller then starts from the built-in ones.
+    presets: Vec<Recipe> = []
+    queue: Queue = Queue {}
+    /// Newest first.
+    history: Vec<Past> = []
+}
+
+/// A list read from disk, and how many damaged entries were left out.
+priv struct Salvage<T: Discard> {
+    items: Vec<T>
+    dropped: u64
+}
+
+/// The text of one file, or none when it is missing, empty or unreadable. An unreadable one is copied aside.
+priv fn read_part(folder: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let path = std.path.join(folder, name)
+    let there = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !there { return .None }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => { return .None }
+        std.Malformed { .. } => {
+            set_aside(folder, name)
+            return .None
+        }
+    }
+    if std.text.trim_view(text).is_empty() { return .None }
+    .Some(text)
+}
+
+/// Copies `NAME` to `NAME.broken` so a damaged file is not silently lost.
+priv fn set_aside(folder: str, name: str) needs { std.sys.Fs } {
+    let path = std.path.join(folder, name)
+    try {
+        let bytes = std.sys.Fs.read(path)?
+        std.sys.Fs.write("${path}.broken", bytes)?
+    } catch { std.sys.IoError { .. } => () }
+}
+
+/// Writes `NAME` through a temporary file and a rename, so a crash never leaves half a file. Makes the folder if needed.
+priv fn write_part(folder: str, name: str, text: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(std.path.join(folder, name), std.bytes.of_str(text))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn pretty(json: str) -> str {
+    try { std.json.format_pretty(json)? } catch { std.json.Bad { .. } => json.clone() }
+}
+
+/// Every element of a JSON array that still reads as a `T`, up to `cap`.
+priv fn salvage<T: std.Json>(arr: std.json.Cursor, cap: u64) -> Salvage<T> fails { std.json.Bad } {
+    let items: Vec<T> = []
+    let dropped = 0u64
+    let rest = arr
+    loop {
+        let .Some(e) = rest.next_elem()? else { break }
+        if items.len() >= cap {
+            dropped += 1
+        } else {
+            let one: Option<T> = try { .Some(e.decode()?) } catch { std.json.Bad { .. } => .None }
+            if one is .Some(x) { items.push(x) } else { dropped += 1 }
+        }
+    }
+    Salvage { items, dropped }
+}
+
+priv fn read_settings(folder: str) -> Settings needs { std.sys.Fs } {
+    let .Some(text) = read_part(folder, SETTINGS_FILE) else { return Settings {} }
+    let s: Settings = try { std.json.decode(text)? } catch {
+        std.json.Bad { .. } => {
+            set_aside(folder, SETTINGS_FILE)
+            Settings {}
+        }
+    }
+    s.lanes = if s.lanes < 1 { 1 } else if s.lanes > MAX_LANES { MAX_LANES } else { s.lanes }
+    s
+}
+
+priv fn read_presets(folder: str) -> Vec<Recipe> needs { std.sys.Fs } {
+    let .Some(text) = read_part(folder, PRESETS_FILE) else { return [] }
+    let found = try { presets_parse(text)? } catch {
+        std.json.Bad { .. } => {
+            set_aside(folder, PRESETS_FILE)
+            return []
+        }
+    }
+    if found.dropped > 0 { set_aside(folder, PRESETS_FILE) }
+    found.items
+}
+
+priv fn read_history(folder: str) -> Vec<Past> needs { std.sys.Fs } {
+    let .Some(text) = read_part(folder, HISTORY_FILE) else { return [] }
+    let found: Salvage<Past> = try { salvage(std.json.Cursor.new(std.bytes.of_str(text)), MAX_HISTORY)? } catch {
+        std.json.Bad { .. } => {
+            set_aside(folder, HISTORY_FILE)
+            return []
+        }
+    }
+    if found.dropped > 0 { set_aside(folder, HISTORY_FILE) }
+    found.items
+}
+
+/// The queue file field by field, so one damaged job costs only that job.
+priv fn queue_parse(text: str) -> Salvage<Queue> fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes)
+    let q = Queue {}
+    let dropped = 0u64
+    q.next_id = c.u64_or("next_id", 1) ?? 1
+    q.lanes = c.u64_or("lanes", 3) ?? 3
+    if c.opt_field("jobs")? is .Some(arr) {
+        let found: Salvage<Job> = salvage(arr, MAX_JOBS)?
+        dropped = found.dropped
+        q.jobs = found.items
+    }
+    if c.opt_field("eager")? is .Some(arr) {
+        let found: Salvage<u64> = try { salvage(arr, MAX_JOBS)? } catch { std.json.Bad { .. } => Salvage { items: [], dropped: 0 } }
+        q.eager = found.items
+    }
+    let one: Vec<Queue> = []
+    one.push(q)
+    Salvage { items: one, dropped }
+}
+
+priv fn read_queue(folder: str) -> Queue needs { std.sys.Fs } {
+    let .Some(text) = read_part(folder, QUEUE_FILE) else { return Queue {} }
+    let whole: Option<Queue> = try { .Some(std.json.decode(text)?) } catch { std.json.Bad { .. } => .None }
+    if whole is .Some(q) {
+        if q.jobs.len() <= MAX_JOBS { return q }
+    }
+    set_aside(folder, QUEUE_FILE)
+    let found = try { queue_parse(text)? } catch { std.json.Bad { .. } => { return Queue {} } }
+    found.items.try_pop() ?? Queue {}
+}
+
+/// Reads everything under `folder`. Never fails: see the note at the top of this file. The queue takes its lanes from the settings; call `Queue.restore` on it before use.
+pub fn load(folder: str) -> Saved needs { std.sys.Fs } {
+    let settings = read_settings(folder)
+    let presets = read_presets(folder)
+    let queue = read_queue(folder)
+    let history = read_history(folder)
+    queue.lanes = settings.lanes
+    for j in mut queue.jobs {
+        j.recipe = recipe_tidy(j.recipe)
+    }
+    if settings.preset >= presets.len() { settings.preset = 0 }
+    Saved { settings, presets, queue, history }
+}
+
+/// Saves the settings. False if the disk refused.
+pub fn save_settings(folder: str, s: Settings) -> bool needs { std.sys.Fs } {
+    write_part(folder, SETTINGS_FILE, pretty(std.json.encode(s)))
+}
+
+/// Saves the presets, in the same form `presets_export` gives. False if the disk refused.
+pub fn save_presets(folder: str, presets: Vec<Recipe>) -> bool needs { std.sys.Fs } {
+    write_part(folder, PRESETS_FILE, presets_export(presets))
+}
+
+/// Saves the queue. False if the disk refused.
+pub fn save_queue(folder: str, q: Queue) -> bool needs { std.sys.Fs } {
+    write_part(folder, QUEUE_FILE, std.json.encode(q))
+}
+
+/// Saves the history. False if the disk refused.
+pub fn save_history(folder: str, history: Vec<Past>) -> bool needs { std.sys.Fs } {
+    write_part(folder, HISTORY_FILE, std.json.encode(history))
+}
+
+/// Puts `p` first in the history and drops the oldest entries beyond `cap`.
+pub fn remember(mut history: Vec<Past>, p: Past, cap: u64) {
+    try { history.insert(0, p.clone())? } catch { std.NotFound { .. } => () }
+    if history.len() > cap { history.truncate(cap) }
+}
+
+/// One line of text: no control characters, no spaces at the ends, at most `max` bytes.
+priv fn one_line(s: str, max: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 9 || b == 10 || b == 13 {
+            out.push_byte(32)
+        } else if b >= 32 && b != 127 {
+            out.push_byte(b)
+        }
+    }
+    let text = try { out.to_str()? } catch { std.Malformed { .. } => "" }
+    let cut = std.text.trim(text)
+    if cut.len() <= max { return cut }
+    let end = cut.floor_char_boundary(max)
+    let head: view str = cut[0..end]
+    std.text.trim(head)
+}
+
+priv fn at_most(n: u64, max: u64) -> u64 {
+    if n > max { max } else { n }
+}
+
+/// The recipe with every number in a sane range and every text on one line. Used on anything read from a file.
+pub fn recipe_tidy(r: Recipe) -> Recipe {
+    let name = one_line(r.name, MAX_NAME_BYTES)
+    Recipe {
+        name: if name.is_empty() { "Preset" } else { name },
+        max_height: at_most(r.max_height, 8640),
+        max_fps: at_most(r.max_fps, 240),
+        sound_kbps: at_most(r.sound_kbps, 1024),
+        from_s: at_most(r.from_s, 2592000),
+        to_s: at_most(r.to_s, 2592000),
+        sub_langs: one_line(r.sub_langs, MAX_FIELD_BYTES),
+        folder: one_line(r.folder, MAX_FIELD_BYTES),
+        template: one_line(r.template, MAX_FIELD_BYTES),
+        limit_kbps: at_most(r.limit_kbps, 10000000),
+        proxy: one_line(r.proxy, MAX_FIELD_BYTES),
+        retries: at_most(r.retries, 100),
+        sleep_s: at_most(r.sleep_s, 3600),
+        fragments: if r.fragments < 1 { 1 } else { at_most(r.fragments, 64) },
+        extra: one_line(r.extra, MAX_FIELD_BYTES),
+        ..r.clone()
+    }
+}
+
+priv fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 65 && b <= 90 { b + 32 } else { b })
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+/// Whether a preset other than the one at `skip` already has this name. Case does not count.
+priv fn name_taken(presets: Vec<Recipe>, name: str, skip: Option<u64>) -> bool {
+    let want = lower(name)
+    for i in 0..presets.len() {
+        if skip == .Some(i) { continue }
+        if lower(presets[i].name) == want { return true }
+    }
+    false
+}
+
+/// `name` without a trailing number: "Edit-ready 2" gives "Edit-ready".
+priv fn name_stem(name: str) -> str {
+    let end = name.len()
+    while end > 0 && std.text.is_ascii_digit(name.byte(end - 1)) { end -= 1 }
+    if end == name.len() || end < 2 || name.byte(end - 1) != 32 { return name.clone() }
+    let head: view str = name[0..end - 1]
+    std.text.trim(head)
+}
+
+/// A name no preset has yet: "Edit-ready", then "Edit-ready 2", "Edit-ready 3".
+priv fn free_name(presets: Vec<Recipe>, name: str) -> str {
+    if !name_taken(presets, name, .None) { return name.clone() }
+    let stem = name_stem(name)
+    let n = 2u64
+    loop {
+        let candidate = "${stem} ${n}"
+        if !name_taken(presets, candidate, .None) { break candidate }
+        n += 1
+    }
+}
+
+/// Adds a preset at the end and returns its index. A name already in use gets a number: "Edit-ready 2".
+pub fn preset_add(mut presets: Vec<Recipe>, r: Recipe) -> u64 {
+    let tidy = recipe_tidy(r)
+    let name = free_name(presets, tidy.name)
+    presets.push(Recipe { name, ..tidy })
+    presets.len() - 1
+}
+
+/// Renames the preset at `index`. Refuses an empty name, a name another preset has, or an index that is not there.
+pub fn preset_rename(mut presets: Vec<Recipe>, index: u64, name: str) -> bool {
+    if index >= presets.len() { return false }
+    let clean = one_line(name, MAX_NAME_BYTES)
+    if clean.is_empty() || name_taken(presets, clean, .Some(index)) { return false }
+    presets[index].name = clean
+    true
+}
+
+/// Removes the preset at `index`. Never removes the last one left.
+pub fn preset_remove(mut presets: Vec<Recipe>, index: u64) -> bool {
+    if presets.len() <= 1 || index >= presets.len() { return false }
+    let _ = presets.try_remove(index)
+    true
+}
+
+/// Moves the preset at `from` so it sits at `to`. A `to` past the end means last.
+pub fn preset_move(mut presets: Vec<Recipe>, from: u64, to: u64) {
+    if from >= presets.len() { return }
+    let last = presets.len() - 1
+    let target = if to > last { last } else { to }
+    if target == from { return }
+    let .Some(r) = presets.try_remove(from) else { return }
+    try { presets.insert(target, move r)? } catch { std.NotFound { .. } => () }
+}
+
+/// Where the chosen preset is after `preset_move(from, to)` on a list of `len`, so the choice follows it.
+pub fn chosen_after_move(chosen: u64, from: u64, to: u64, len: u64) -> u64 {
+    if len == 0 || from >= len { return chosen }
+    let target = if to > len - 1 { len - 1 } else { to }
+    if chosen == from { return target }
+    if from < chosen && chosen <= target { return chosen - 1 }
+    if target <= chosen && chosen < from { return chosen + 1 }
+    chosen
+}
+
+/// Where the chosen preset is after `preset_remove(removed)` succeeded. Removing the chosen one picks its neighbour.
+pub fn chosen_after_remove(chosen: u64, removed: u64, len_after: u64) -> u64 {
+    let next = if removed < chosen { chosen - 1 } else { chosen }
+    if len_after == 0 { 0 } else if next >= len_after { len_after - 1 } else { next }
+}
+
+/// The presets as one readable JSON document, for a file to share or keep.
+pub fn presets_export(presets: Vec<Recipe>) -> str {
+    let body = std.json.encode(presets)
+    pretty("{\"leech_presets\":1,\"presets\":${body}}")
+}
+
+/// Whether this JSON value is an object with a text `name`, which every preset has.
+priv fn looks_like_preset(c: std.json.Cursor) -> bool {
+    try {
+        if !(c.kind()? is .Object) { return false }
+        c.opt_str("name")? is .Some(_)
+    } catch { std.json.Bad { .. } => false }
+}
+
+/// Every preset in a list that still reads, tidied, with names made unique.
+priv fn presets_from(arr: std.json.Cursor) -> Salvage<Recipe> fails { std.json.Bad } {
+    let items: Vec<Recipe> = []
+    let dropped = 0u64
+    let rest = arr
+    loop {
+        let .Some(e) = rest.next_elem()? else { break }
+        let one: Option<Recipe> = if items.len() < MAX_PRESETS && looks_like_preset(e) {
+            try { .Some(e.decode()?) } catch { std.json.Bad { .. } => .None }
+        } else {
+            .None
+        }
+        if one is .Some(r) {
+            let _ = preset_add(mut items, r)
+        } else {
+            dropped += 1
+        }
+    }
+    Salvage { items, dropped }
+}
+
+/// Presets from the exported document, a bare list of presets, or one preset on its own.
+priv fn presets_parse(text: str) -> Salvage<Recipe> fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes)
+    match c.kind()? {
+        .Array => presets_from(c)?
+        .Object => {
+            if c.opt_field("presets")? is .Some(arr) {
+                presets_from(arr)?
+            } else if looks_like_preset(c) {
+                let r: Recipe = c.decode()?
+                let items: Vec<Recipe> = []
+                let _ = preset_add(mut items, r)
+                Salvage { items, dropped: 0 }
+            } else {
+                Salvage { items: [], dropped: 1 }
+            }
+        }
+        .Null | .Bool | .Number | .Str => Salvage { items: [], dropped: 1 }
+    }
+}
+
+/// Reads presets from an exported document. Damaged entries are skipped, at most `MAX_PRESETS` are taken, and wild numbers are pulled into range. The error is a short sentence to show.
+pub fn presets_import(text: str) -> Result<Vec<Recipe>, str> {
+    if text.len() > MAX_IMPORT_BYTES { return .Err("That file is too big.") }
+    if std.text.trim_view(text).is_empty() { return .Err("That file is empty.") }
+    let found = try { presets_parse(text)? } catch {
+        std.json.Bad { .. } => { return .Err("That is not a presets file.") }
+    }
+    if found.items.is_empty() { return .Err("No presets in that file.") }
+    .Ok(found.items)
+}
