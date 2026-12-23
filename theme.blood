@@ -1,0 +1,244 @@
+/// Colours, type and the small controls every screen is built from.
+namespace leech
+
+pub const BONE: (u8, u8, u8) = (244, 235, 221)
+pub const BLOOD: (u8, u8, u8) = (204, 28, 48)
+pub const EMBER: (u8, u8, u8) = (255, 132, 112)
+pub const AMBER: (u8, u8, u8) = (236, 178, 104)
+pub const NIGHT: (u8, u8, u8) = (14, 6, 8)
+
+pub fn tint(c: (u8, u8, u8), a: f32) -> ui.Color { ui.Color.srgb(c.0, c.1, c.2, a) }
+
+/// Main text.
+pub fn ink() -> ui.Color { tint(BONE, 1.0) }
+/// Secondary text.
+pub fn dim() -> ui.Color { tint(BONE, 0.62) }
+/// Hints and things that are off.
+pub fn faint() -> ui.Color { tint(BONE, 0.38) }
+/// A hairline.
+pub fn line() -> ui.Color { tint(BONE, 0.05) }
+
+pub fn face(size: f32, weight: u8) -> ui.Font { ui.Font.sized(size, weight) }
+pub fn centred(size: f32, weight: u8) -> ui.Font { ui.Font.aligned(size, weight, .Center) }
+
+/// Text in one line, in a colour.
+pub fn words<Msg>(mut v: ui.View<Msg>, key: str, text: str, size: f32, weight: u8, color: ui.Color) {
+    v.text_box(key, text, .Hug, .Hug, v.style(ui.Style { font: face(size, weight), color: .Some(color) }))
+}
+
+/// Text that takes the width it is given.
+pub fn words_fill<Msg>(mut v: ui.View<Msg>, key: str, text: str, size: f32, weight: u8, color: ui.Color) {
+    v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { font: face(size, weight), color: .Some(color) }))
+}
+
+/// `text` cut to fit `width` points, ending in an ellipsis when something was cut.
+pub fn fit<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> str {
+    if width <= 0.0 { return "" }
+    let whole = v.measure_text(text, font)
+    if whole <= width { return text.clone() }
+    // Measured once more after a first guess from the average letter.
+    let keep = (text.len().to_f32() * (width - 12.0) / whole).max(1.0).to_u64()
+    let cut = clip(text, keep)
+    let again = v.measure_text(cut, font)
+    if again <= width { return cut }
+    clip(text, (keep.to_f32() * (width - 12.0) / again).max(1.0).to_u64())
+}
+
+/// The first `bytes` of `text` on a letter boundary, with an ellipsis.
+pub fn clip(text: str, bytes: u64) -> str {
+    if bytes >= text.len() { return text.clone() }
+    let end = text.floor_char_boundary(bytes)
+    let head: view str = text[0..end]
+    "${head.trim()}…"
+}
+
+/// A glass card.
+pub fn card() -> ui.Style {
+    ui.Style { bg: .Some(tint(BONE, 0.02)), border_w: 1.0, border: .Some(tint(BONE, 0.05)), radius: 14.0, squircle: true }
+}
+
+/// How a button looks.
+@derive(Copy, Eq) pub enum Tone { Bone, Blood, Ghost, Quiet }
+
+pub fn tone_style(tone: Tone) -> ui.Style {
+    match tone {
+        .Bone => ui.Style {
+            bg: .Some(tint(BONE, 1.0)), hover_bg: .Some(ui.Color.srgb(255, 250, 242, 1.0)), pressed_bg: .Some(ui.Color.srgb(220, 206, 186, 1.0)),
+            color: .Some(ui.Color.srgb(58, 8, 16, 1.0)),
+            shadow_blur: 14.0, shadow_dy: 5.0, shadow_alpha: 0.35,
+        }
+        .Blood => ui.Style {
+            bg: .Some(ui.Color.srgb(150, 14, 32, 1.0)), hover_bg: .Some(ui.Color.srgb(176, 20, 40, 1.0)), pressed_bg: .Some(ui.Color.srgb(118, 8, 24, 1.0)),
+            color: .Some(ink()), border_w: 1.0, border: .Some(tint(EMBER, 0.28)),
+        }
+        .Ghost => ui.Style {
+            bg: .Some(tint(BONE, 0.035)), hover_bg: .Some(tint(BONE, 0.06)), pressed_bg: .Some(tint(BONE, 0.025)),
+            color: .Some(ink()), border_w: 1.0, border: .Some(tint(BONE, 0.06)),
+        }
+        .Quiet => ui.Style {
+            bg: .Some(tint(BONE, 0.0)), hover_bg: .Some(tint(BONE, 0.045)), pressed_bg: .Some(tint(BONE, 0.02)),
+            color: .Some(dim()),
+        }
+    }
+}
+
+/// A button with words on it.
+pub fn press<Msg>(mut v: ui.View<Msg>, key: str, label: str, tone: Tone, height: f32, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let size: f32 = if height >= 40.0 { 15.0 } else { 13.0 }
+    let st = ui.Style { font: centred(size, ui.FACE_SEMIBOLD), radius: height * 0.5, pad: ui.Insets.xy(height * 0.45, (height - size * 1.3) * 0.5), focus_for: id, ..tone_style(tone) }
+    v.button_box(key, label, .Hug, .Fixed { pt: height }, v.style(st), move msg)
+}
+
+/// A round button that shows a symbol and carries a name for the screen reader.
+pub fn round<Msg>(mut v: ui.View<Msg>, key: str, name: str, symbol: str, side: f32, tone: Tone, move msg: Msg) {
+    let base = tone_style(tone)
+    let color = base.color ?? ink()
+    v.stack(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
+        let id = v.scope_id().child("press")
+        let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0), radius: side * 0.5, pad: ui.Insets.zero(), focus_for: id, ..base })
+        v.button_box("press", name, .Fill, .Fill, st, move msg)
+        let inset = side * 0.25
+        v.col("over", ui.Box { style: v.style(ui.Style { pad: ui.Insets.all(inset) }), h: .Fill }) { mut v =>
+            v.decorative()
+            v.system_symbol("symbol", symbol, side * 0.5, side * 0.42, ui.FACE_SEMIBOLD, ui.IconTint.Color { color })
+        }
+    }
+}
+
+/// A symbol on its own, for decoration.
+pub fn glyph<Msg>(mut v: ui.View<Msg>, key: str, symbol: str, size: f32, color: ui.Color) {
+    v.system_symbol(key, symbol, size, size * 0.82, ui.FACE_MEDIUM, ui.IconTint.Color { color })
+    v.decorative()
+}
+
+/// A small rounded label.
+pub fn chip<Msg>(mut v: ui.View<Msg>, key: str, text: str, color: ui.Color, bg: ui.Color) {
+    let st = ui.Style { font: face(11.0, ui.FACE_SEMIBOLD), color: .Some(color), bg: .Some(bg), radius: 9.0, pad: ui.Insets.xy(7.0, 2.5) }
+    v.text_box(key, text, .Hug, .Hug, v.style(st))
+}
+
+/// A named switch on one row, with an optional hint under the name.
+pub fn switch_row<Msg>(mut v: ui.View<Msg>, key: str, name: str, hint: str, on: bool, move msg: Msg) {
+    v.row(key, ui.Box { min_h: 36.0, align: .Center, gap: 12.0 }) { mut v =>
+        v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+            words_fill(mut v, "name", name, 13.0, ui.FACE_MEDIUM, ink())
+            if hint.len() > 0 { words_fill(mut v, "hint", hint, 11.5, ui.FACE_REGULAR, faint()) }
+        }
+        let track = if on { ui.Color.srgb(176, 20, 40, 1.0) } else { tint(BONE, 0.08) }
+        let id = v.scope_id().child("track").child("press")
+        v.stack("track", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 24.0 } }) { mut v =>
+            let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0), radius: 12.0, bg: .Some(track), pad: ui.Insets.zero(), animate: true, focus_for: id })
+            v.button_box("press", name, .Fill, .Fill, st, move msg)
+            v.describe_switch(on)
+            let left: f32 = if on { 19.0 } else { 3.0 }
+            v.row("over", ui.Box { h: .Fill, pad: ui.Insets { left, top: 3.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { animate: true }) }) { mut v =>
+                v.decorative()
+                v.rect("thumb", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, style: v.style(ui.Style { bg: .Some(ink()), radius: 9.0, shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.35 }) })
+            }
+        }
+    }
+}
+
+/// A few choices side by side; one is on.
+pub fn choices<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], choice: u64, pick: |u64| -> Msg) {
+    let shell = ui.Style { bg: .Some(tint(NIGHT, 0.5)), border_w: 1.0, border: .Some(line()), radius: 9.0, pad: ui.Insets.all(2.0) }
+    v.row(key, ui.Box { h: .Fixed { pt: 30.0 }, gap: 2.0, style: v.style(shell) }) { mut v =>
+        for i in 0..labels.len() {
+            let on = i == choice
+            v.stack_ix(i, ui.Box { h: .Fill }) { mut v =>
+                let id = v.scope_id().child("item")
+                let st = ui.Style {
+                    font: centred(12.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }), radius: 7.0, pad: ui.Insets.xy(4.0, 5.0),
+                    bg: .Some(if on { tint(BONE, 0.07) } else { tint(BONE, 0.0) }), hover_bg: .Some(tint(BONE, if on { 0.08 } else { 0.03 })),
+                    color: .Some(if on { ink() } else { dim() }), animate: true, focus_for: id,
+                }
+                v.button_box("item", labels[i], .Fill, .Fill, v.style(st), pick(i))
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            }
+        }
+    }
+}
+
+/// A label on the left and a control on the right.
+pub fn field_row<Msg>(mut v: ui.View<Msg>, key: str, name: str, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { min_h: 36.0, align: .Center, gap: 12.0 }) { mut v =>
+        v.text_box("name", name, .Fixed { pt: 104.0 }, .Hug, v.style(ui.Style { font: face(13.0, ui.FACE_MEDIUM), color: .Some(dim()) }))
+        body(mut v)
+    }
+}
+
+/// The look of a text field.
+pub fn input_style() -> ui.Style {
+    ui.Style {
+        bg: .Some(tint(NIGHT, 0.55)), border_w: 1.0, border: .Some(tint(BONE, 0.07)), hover_border: .Some(tint(BONE, 0.14)),
+        color: .Some(ink()), caret_ink: .Some(tint(EMBER, 1.0)), radius: 9.0, pad: ui.Insets.xy(10.0, 7.0), font: face(13.0, ui.FACE_REGULAR),
+    }
+}
+
+/// A small caps heading over a group of controls.
+pub fn heading<Msg>(mut v: ui.View<Msg>, key: str, text: str) {
+    words(mut v, key, text, 11.0, ui.FACE_SEMIBOLD, faint())
+}
+
+pub fn hairline<Msg>(mut v: ui.View<Msg>, key: str) {
+    v.rect(key, ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(line()) }) })
+}
+
+/// The button of a dropdown. The list itself is a `popup` drawn at the root, so it floats.
+pub fn trigger<Msg>(mut v: ui.View<Msg>, key: str, label: str, width: f32, open: bool, move toggle: Msg) {
+    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 32.0 } }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = ui.Style {
+            font: face(13.0, ui.FACE_MEDIUM), radius: 9.0, pad: ui.Insets { left: 11.0, top: 7.0, right: 26.0, bottom: 7.0 },
+            bg: .Some(tint(BONE, 0.035)), hover_bg: .Some(tint(BONE, 0.06)), pressed_bg: .Some(tint(BONE, 0.025)),
+            border_w: 1.0, border: .Some(tint(BONE, 0.06)), color: .Some(ink()), focus_for: id,
+        }
+        v.button_box("action", label, .Fill, .Fill, v.style(st), move toggle)
+        v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
+        v.row("ornament", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 9.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            v.spacer("lead", .Fill, .Fill)
+            v.system_symbol("chev", "chevron.down", 12.0, 9.0, ui.FACE_SEMIBOLD, ui.IconTint.Color { color: dim() })
+        }
+    }
+}
+
+/// A floating panel with its top left corner at `x`, `y`. A click anywhere else sends `close`.
+pub fn popup<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, x: f32, y: f32, width: f32, move close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(move close)
+        v.decorative()
+        v.col("frame", ui.Box { h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let panel = ui.Style {
+                pad: ui.Insets.all(5.0), radius: 12.0, squircle: true, border_w: 1.0, bg: .Some(ui.Color.srgb(36, 15, 19, 1.0)), border: .Some(tint(BONE, 0.09)),
+                shadow_blur: 30.0, shadow_dy: 12.0, shadow_alpha: 0.6, overlay: true, blocks_input: true,
+            }
+            v.col("panel", ui.Box { w: .Fixed { pt: width }, h: .Hug, gap: 1.0, style: v.style(panel) }) { mut v =>
+                v.describe(ui.EXPANDED, "menu")
+                body(mut v)
+            }
+        }
+    }
+}
+
+/// One line of a popup menu: a name, and a quieter note on the right.
+pub fn menu_item<Msg>(mut v: ui.View<Msg>, ix: u64, name: str, note: str, on: bool, move msg: Msg) {
+    v.stack_ix(ix, ui.Box { h: .Fixed { pt: 32.0 } }) { mut v =>
+        let id = v.scope_id().child("item")
+        let st = ui.Style {
+            font: face(13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }), pad: ui.Insets.xy(10.0, 7.5), radius: 8.0,
+            bg: .Some(tint(BONE, if on { 0.05 } else { 0.0 })), hover_bg: .Some(tint(BONE, 0.08)), color: .Some(ink()), focus_for: id,
+        }
+        v.button_box("item", name, .Fill, .Fill, v.style(st), move msg)
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        if note.len() > 0 {
+            v.row("note", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.decorative()
+                v.spacer("lead", .Fill, .Fill)
+                words(mut v, "text", note, 12.0, ui.FACE_REGULAR, faint())
+            }
+        }
+    }
+}
