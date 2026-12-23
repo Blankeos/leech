@@ -1,0 +1,60 @@
+/// The liquid, as one WGSL fragment shader. Blood's `shader` package checks it, runs it on the CPU
+/// for the tests and turns it into Metal for the window.
+namespace leech
+
+pub const WGSL: str = "// Units are points from the window's top left, y down.
+struct Params {
+  view: vec4f,   // width, height, time, calm
+  v0a: vec4f, v0b: vec4f,
+  v1a: vec4f, v1b: vec4f,
+  v2a: vec4f, v2b: vec4f,
+  v3a: vec4f, v3b: vec4f,
+  v4a: vec4f, v4b: vec4f,
+  v5a: vec4f, v5b: vec4f,
+  v6a: vec4f, v6b: vec4f,
+  v7a: vec4f, v7b: vec4f,
+  v8a: vec4f, v8b: vec4f,
+  v9a: vec4f, v9b: vec4f,
+}
+
+fn tube(p: vec2f, a: vec4f) -> f32 {
+  let half = a.zw * 0.5;
+  let q = abs(p - a.xy - half) - half + vec2f(half.y);
+  return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - half.y;
+}
+
+fn vein(p: vec2f, a: vec4f, b: vec4f, base: vec3f) -> vec3f {
+  if (a.z <= 0.0) {
+    return base;
+  }
+  let d = tube(p, a);
+  if (d > 1.0) {
+    return base;
+  }
+  let glass = mix(base, vec3f(0.13, 0.05, 0.06), 0.9);
+  let front = a.x + a.z * b.x + sin(p.y * 0.9 + b.z * 4.0) * 1.5;
+  let wet = smoothstep(1.0, -1.0, p.x - front);
+  let t = clamp(-d / (a.w * 0.5), 0.0, 1.0);
+  var col = mix(vec3f(0.62, 0.03, 0.05), vec3f(0.42, 0.0, 0.03), t);
+  col += vec3f(1.0, 0.8, 0.75) * smoothstep(0.5, 0.0, abs((p.y - a.y) / a.w - 0.3)) * 0.35;
+  let inside = mix(glass, col, wet);
+  return mix(base, inside, smoothstep(1.0, 0.0, d));
+}
+
+fn shade(uv: vec2f, px: vec2f) -> vec4f {
+  let p = px / frame.dpr;
+  let fall = length(uv - vec2f(0.3, 0.1));
+  var col = mix(vec3f(0.085, 0.03, 0.04), vec3f(0.04, 0.012, 0.018), smoothstep(0.0, 1.1, fall));
+  col = vein(p, params.v0a, params.v0b, col);
+  col = vein(p, params.v1a, params.v1b, col);
+  col = vein(p, params.v2a, params.v2b, col);
+  col = vein(p, params.v3a, params.v3b, col);
+  col = vein(p, params.v4a, params.v4b, col);
+  col = vein(p, params.v5a, params.v5b, col);
+  col = vein(p, params.v6a, params.v6b, col);
+  col = vein(p, params.v7a, params.v7b, col);
+  col = vein(p, params.v8a, params.v8b, col);
+  col = vein(p, params.v9a, params.v9b, col);
+  return vec4f(col + grain(px, 0.012), 1.0);
+}
+"

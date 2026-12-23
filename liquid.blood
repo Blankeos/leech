@@ -1,0 +1,65 @@
+/// Everything the shader is told about one frame, and the door to the GPU.
+namespace leech
+
+/// Four numbers, the shader's `vec4f`.
+@derive(Copy, Eq, Show)
+pub struct Four { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0, w: f32 = 0.0 }
+
+pub fn four(x: f32, y: f32, z: f32, w: f32) -> Four { Four { x, y, z, w } }
+
+pub const VEINS: u64 = 10
+
+/// One picture of the liquid. Lengths are in points from the window's top left, y down.
+@derive(Copy)
+pub struct Look {
+    /// Window width and height, time in seconds, calm (0 or 1).
+    view: Four = Four {}
+    /// Per vein: `a` is x, y, width, height. `b` is how full, its state, its own clock, unused.
+    veins_a: [Four; 10]
+    veins_b: [Four; 10]
+}
+
+pub fn Look.still() -> Look {
+    let none = Four {}
+    Look { veins_a: [none; 10], veins_b: [none; 10] }
+}
+
+priv fn value(f: Four) -> shader.V { shader.vf(4, f.x, f.y, f.z, f.w) }
+
+/// The values in the order of the shader's `Params`.
+pub fn Look.values(l: Look) -> Vec<shader.V> {
+    let out: Vec<shader.V> = []
+    out.push(value(l.view))
+    for i in 0..VEINS {
+        out.push(value(l.veins_a[i]))
+        out.push(value(l.veins_b[i]))
+    }
+    out
+}
+
+pub extern service Gpu {
+    fn now() -> u64 = "leech_now"
+    fn open(msl: [u8]) -> u64 = "leech_liquid_open"
+    fn draw(frame: [u8], params: [u8], w: u64, h: u64) -> u64 = "leech_liquid_draw"
+    fn gpu_us() -> u64 = "leech_liquid_gpu_us"
+}
+
+/// The shader, ready to draw.
+pub struct Liquid { shader: shader.Shader }
+
+pub fn Liquid.open() -> Option<Liquid> needs { Gpu } {
+    let sh = shader.load_source("leech", WGSL) catch { _ => return .None }
+    let msl = sh.msl() catch { _ => return .None }
+    if Gpu.open(std.bytes.of_str(msl).view_of()) == 0 { return .None }
+    .Some(Liquid { shader: move sh })
+}
+
+/// Draws `look` at `scale` pixels a point and shows it in `sh`.
+pub fn Liquid.draw(l: Liquid, mut sh: ui.Window, look: Look, w: f32, h: f32, scale: f32) -> bool needs { Gpu, ui.WindowHost, ui.MacUnsafeHost } {
+    let pw = (w * scale).to_u64()
+    let ph = (h * scale).to_u64()
+    let frame = shader.pack_frame(shader.frame_values(pw, ph, 0.0, scale, 0.0, 0.0, 1.0))
+    let params = shader.pack_params(l.shader.schema, look.values().view_of())
+    let texture = Gpu.draw(frame.view_of(), params.view_of(), pw, ph)
+    texture != 0 && sh.bind_external(SLOT, .MetalTexture, texture, false)
+}
