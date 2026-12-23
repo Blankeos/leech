@@ -4,4 +4,16 @@ Package {
     version: "0.1.0"
     toolchain: "0.0.20"
     entry: "leech.main"
+    ffi: Ffi {
+        symbols: ["leech_*"]
+        macos: Link {
+            c_sources: ["mac/liquid.m", "mac/desk.m", "mac/proc.m"]
+            c_flags: ["-fobjc-arc", "-Wall", "-Wextra", "-Werror"]
+            frameworks: ["AppKit", "AVFAudio", "Metal", "UserNotifications"]
+        }
+    }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "shader", source: .Blood }
+    ]
 }
