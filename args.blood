@@ -348,7 +348,7 @@ priv fn quoted(word: str) -> str {
 
 /// Cuts text into words the way a shell would: spaces separate, quotes group, a backslash keeps
 /// the next character.
-priv fn words(text: str) -> Result<Vec<str>, str> {
+priv fn arg_words(text: str) -> Result<Vec<str>, str> {
     let out: Vec<str> = []
     let word = std.bytes.Bytes.new()
     let open = false
@@ -401,7 +401,7 @@ priv fn refuse(name: str) -> Option<str> {
 /// involved. Refused: unbalanced quotes, loose words such as a second link, and options that would
 /// break the queue or the app's reading of progress.
 pub fn split_extra(extra: str) -> Result<Vec<str>, str> {
-    let all = match words(extra) {
+    let all = match arg_words(extra) {
         .Ok(w) => w
         .Err(why) => return .Err(why)
     }

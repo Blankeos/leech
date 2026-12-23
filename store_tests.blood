@@ -9,7 +9,7 @@ priv fn put(name: str, text: str) needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } => () }
 }
 
-priv fn text_of(name: str) -> str needs { std.sys.Fs } {
+priv fn stored_text(name: str) -> str needs { std.sys.Fs } {
     try { std.sys.Fs.read_text(std.path.join(DIR, name))? } catch {
         std.sys.IoError { .. } => "<missing>"
         std.Malformed { .. } => "<not text>"
@@ -171,9 +171,9 @@ test "a corrupt file gives that part's default and is copied aside" {
         assert s.queue == Queue {}
         assert s.history.is_empty()
         assert preset_names(s.presets) == ["Keep me"]
-        assert text_of("settings.json.broken") == "{\"lanes\": 5, this is not json"
-        assert text_of("queue.json.broken") == "<html>oops</html>"
-        assert text_of("history.json.broken") == "nonsense"
+        assert stored_text("settings.json.broken") == "{\"lanes\": 5, this is not json"
+        assert stored_text("queue.json.broken") == "<html>oops</html>"
+        assert stored_text("history.json.broken") == "nonsense"
         assert !has("presets.json.broken")
     }
 }
@@ -188,7 +188,7 @@ test "a file cut short at any byte never traps and never loses the rest" {
         remember(mut history, Past { title: "Two", when: 2 }, 10)
         assert save_history(DIR, history)
         for name in ["settings.json", "presets.json", "queue.json", "history.json"] {
-            let whole = text_of(name)
+            let whole = stored_text(name)
             let step = if whole.len() > 400 { 7u64 } else { 1u64 }
             let cut = 0u64
             while cut < whole.len() {
