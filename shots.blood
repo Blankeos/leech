@@ -62,6 +62,10 @@ pub fn shots(dir: str) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu } {
     if !snap(mut sh, liquid, mut scene, a, mut sim, "${dir}/queue.png") { return 5 }
     a.menu = "preset"
     if !snap(mut sh, liquid, mut scene, a, mut sim, "${dir}/presets.png") { return 5 }
+    a.menu = ""
+    a.press(.Tweak(0))
+    if !snap(mut sh, liquid, mut scene, a, mut sim, "${dir}/options.png") { return 5 }
+    a.press(.CloseTweak)
     let b = App.new(Settings { folder: "/Users/you/Movies/Leech" }, presets(), Queue.new(3))
     b.image = ui.ImageId.external(SLOT)
     let sim2 = Sim.new()

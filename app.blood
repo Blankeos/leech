@@ -50,6 +50,8 @@ pub enum Msg {
     Submit
     Paste
     Pasted(str)
+    /// Add a name token to the file name.
+    Token(str)
     TakeClip
     DropClip
     Menu(str)
@@ -106,6 +108,8 @@ pub struct App {
     calm: bool = false
     image: ui.ImageId = ui.ImageId.none()
     thumbs: Map<u64, ui.ImageId> = Map.new()
+    /// Where the helper programs are, for showing the command a download runs.
+    tools: Tools = Tools { ytdlp: "yt-dlp", ffmpeg_dir: "" }
     /// A playlist that was pasted and is being picked from.
     list_title: str = ""
     list_items: Vec<Entry> = []
@@ -170,6 +174,17 @@ pub fn App.aimed(a: App) -> Recipe {
         if a.q.find(a.target) is .Some(i) { return a.q.jobs[i].recipe.clone() }
     }
     a.draft.clone()
+}
+
+/// A name no preset has yet, made from `base`.
+pub fn fresh_name(list: Vec<Recipe>, base: str) -> str {
+    let stem = if base.len() == 0 || base == "Custom" { "My preset" } else { base.clone() }
+    if !(list.any { p => p.name == stem }) { return stem }
+    for n in 2..200u64 {
+        let name = "${stem} ${n}"
+        if !(list.any { p => p.name == name }) { return name }
+    }
+    stem
 }
 
 priv fn say(mut a: App, text: str) {
@@ -301,7 +316,17 @@ pub fn App.press(mut a: App, msg: Msg) {
         .Reveal(id) => if a.q.job(id) is .Some(j) { if j.path.len() > 0 { a.todo.push(.Reveal(j.path.clone())) } }
         .OpenFile(id) => if a.q.job(id) is .Some(j) { if j.path.len() > 0 { a.todo.push(.Open(j.path.clone())) } }
         .OpenPage(id) => if a.q.job(id) is .Some(j) { a.todo.push(.Open(j.url.clone())) }
-        .CopyCommand(_) => {}
+        .CopyCommand(id) => {
+            let r = a.aimed()
+            let link = if a.q.job(id) is .Some(j) { j.url.clone() } else { "LINK" }
+            a.todo.push(.Copy(command_line("yt-dlp", download_args(r, a.settings, link, a.tools))))
+            say(mut a, "Command copied")
+        }
+        .Token(name) => {
+            let r = a.aimed()
+            let joined = if r.template.len() == 0 || r.template.ends_with(" ") || r.template.ends_with("/") { "${r.template}${name}" } else { "${r.template} ${name}" }
+            turn(mut a, .Template(joined))
+        }
         .Tweak(id) => {
             a.drawer = true
             a.target = id
@@ -312,8 +337,28 @@ pub fn App.press(mut a: App, msg: Msg) {
         }
         .CloseTweak => { a.drawer = false; a.menu = "" }
         .Knob(k) => turn(mut a, k)
-        .SavePreset => {}
-        .UpdatePreset => {}
+        .SavePreset => {
+            let r = a.aimed()
+            r.name = fresh_name(a.presets, r.name)
+            let at = preset_add(mut a.presets, r)
+            if a.target == 0 {
+                a.draft = a.presets[at].clone()
+                a.tweaked = false
+                a.settings.preset = at
+                a.todo.push(.SaveSettings)
+            }
+            a.todo.push(.SavePresets)
+            say(mut a, "Saved as “${a.presets[at].name}”. Rename it in Settings.")
+        }
+        .UpdatePreset => {
+            let at = a.settings.preset
+            if at < a.presets.len() {
+                a.presets[at] = a.draft.clone()
+                a.tweaked = false
+                a.todo.push(.SavePresets)
+                say(mut a, "Preset updated")
+            }
+        }
         .Pref(p) => prefer(mut a, p)
         .Pick(place) => a.todo.push(.PickFolder(place))
         .Show(sheet) => { a.sheet = sheet; a.menu = "" }

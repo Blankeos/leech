@@ -195,6 +195,7 @@ impl ui.App<Msg> for App {
                 }
                 foot(mut v, a)
             }
+            if a.drawer { drawer(mut v, a) }
             if a.menu == "preset" {
                 let x = a.w - SIDE - 32.0 - 4.0 - 32.0 - 10.0 - PRESET_W - 64.0
                 popup(mut v, "presets", x, TOP + 6.0 + 32.0 + 6.0, PRESET_W + 64.0, Msg.Menu("preset")) { mut v =>

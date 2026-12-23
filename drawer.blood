@@ -1,0 +1,282 @@
+/// The options drawer: every knob a download carries, in one scrolling panel on the right.
+namespace leech
+
+pub const DRAWER_W: f32 = 356.0
+
+priv fn at_of(list: [u64], value: u64) -> u64 {
+    for i in 0..list.len() { if list[i] == value { return i } }
+    0
+}
+
+priv const HEIGHTS: [u64; 6] = [0, 2160, 1440, 1080, 720, 480]
+priv const RATES: [u64; 3] = [0, 60, 30]
+priv const KBPS: [u64; 5] = [0, 128, 192, 256, 320]
+priv const LIMITS: [u64; 5] = [0, 8000, 40000, 80000, 200000]
+priv const PIECES: [u64; 5] = [1, 2, 4, 8, 16]
+priv const TRIES: [u64; 4] = [0, 3, 10, 30]
+priv const SLEEPS: [u64; 4] = [0, 2, 5, 10]
+
+/// A labelled control: a quiet name above, the control below.
+priv fn knob(mut v: ui.View<Msg>, key: str, name: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        words(mut v, "name", name, 12.0, ui.FACE_MEDIUM, dim())
+        body(mut v)
+    }
+}
+
+priv fn group(mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { gap: 12.0 }) { mut v =>
+        heading(mut v, "title", title)
+        body(mut v)
+    }
+}
+
+/// Where `x` is in `list`, or `absent`.
+priv fn spot<T: std.Eq>(list: [T], x: T, absent: u64) -> u64 {
+    for i in 0..list.len() { if list[i] == x { return i } }
+    absent
+}
+
+priv fn text_knob(mut v: ui.View<Msg>, key: str, name: str, hint: str, value: str) {
+    knob(mut v, key, name) { mut v =>
+        let spec = ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: v.style(input_style()) }
+        // One closure for each knob: a closure here cannot carry which knob it is for.
+        match key {
+            "from" => v.field("field", hint, value, spec) { move s => Msg.Knob(.From(s)) }
+            "to" => v.field("field", hint, value, spec) { move s => Msg.Knob(.To(s)) }
+            "langs" => v.field("field", hint, value, spec) { move s => Msg.Knob(.SubLangs(s)) }
+            "folder" => v.field("field", hint, value, spec) { move s => Msg.Knob(.Folder(s)) }
+            "name" => v.field("field", hint, value, spec) { move s => Msg.Knob(.Template(s)) }
+            "proxy" => v.field("field", hint, value, spec) { move s => Msg.Knob(.Proxy(s)) }
+            _ => v.field("field", hint, value, spec) { move s => Msg.Knob(.Extra(s)) }
+        }
+    }
+}
+
+priv fn times_row(mut v: ui.View<Msg>, a: App) {
+    v.row("times", ui.Box { gap: 10.0, align: .End }) { mut v =>
+        text_knob(mut v, "from", "From", "0:00", a.from_text)
+        text_knob(mut v, "to", "To", "end", a.to_text)
+    }
+}
+
+/// The name tokens as small buttons: a click adds one to the file name.
+priv fn token_rows(mut v: ui.View<Msg>) {
+    let all = tokens()
+    for line in 0..(all.len() + 3) / 4 {
+        v.row_ix(line, ui.Box { gap: 6.0 }) { mut v =>
+            for i in line * 4..std.num.min<u64>(line * 4 + 4, all.len()) {
+                let st = ui.Style { font: centred(11.0, ui.FACE_MEDIUM), radius: 8.0, pad: ui.Insets.xy(4.0, 4.0), bg: .Some(tint(BONE, 0.03)), hover_bg: .Some(tint(BONE, 0.07)), color: .Some(dim()) }
+                v.stack_ix(i, ui.Box { h: .Fixed { pt: 24.0 } }) { mut v =>
+                    v.button_box("token", all[i].name, .Fill, .Fill, v.style(st), Msg.Token(all[i].name.clone()))
+                }
+            }
+        }
+    }
+}
+
+priv fn copy_row(mut v: ui.View<Msg>, a: App) {
+    v.row("copy", ui.Box { gap: 8.0 }) { mut v =>
+        press(mut v, "command", "Copy the yt-dlp command", .Ghost, 30.0, Msg.CopyCommand(a.target))
+    }
+}
+
+priv fn picture(mut v: ui.View<Msg>, r: Recipe) {
+    group(mut v, "picture", "PICTURE") { mut v =>
+        knob(mut v, "height", "Quality, at most") { mut v =>
+            choices(mut v, "pick", ["Best", "4K", "1440p", "1080p", "720p", "480p"], at_of(HEIGHTS, r.max_height)) { i => Msg.Knob(.Height(HEIGHTS[i])) }
+        }
+        knob(mut v, "fps", "Frame rate, at most") { mut v =>
+            choices(mut v, "pick", ["Any", "60", "30"], at_of(RATES, r.max_fps)) { i => Msg.Knob(.Fps(RATES[i])) }
+        }
+        knob(mut v, "codec", "Prefer") { mut v =>
+            let all: [Codec; 5] = [.Any, .H264, .Hevc, .Vp9, .Av1]
+            let on = spot(all, r.codec, 0)
+            choices(mut v, "pick", ["Any", "H.264", "HEVC", "VP9", "AV1"], on) { i => Msg.Knob(.Codec(all[i])) }
+        }
+        knob(mut v, "box", "File type") { mut v =>
+            let all: [Container; 5] = [.Auto, .Mp4, .Mov, .Mkv, .Webm]
+            let on = spot(all, r.container, 0)
+            choices(mut v, "pick", ["Auto", "MP4", "MOV", "MKV", "WebM"], on) { i => Msg.Knob(.Container(all[i])) }
+        }
+        knob(mut v, "encode", "Convert after download") { mut v =>
+            let all: [Encode; 5] = [.Keep, .H264, .Hevc, .ProResProxy, .ProRes422]
+            let on = spot(all, r.encode, 0)
+            choices(mut v, "pick", ["No", "H.264", "HEVC", "Proxy", "ProRes"], on) { i => Msg.Knob(.Encode(all[i])) }
+        }
+        switch_row(mut v, "cfr", "Constant frame rate", "Stops drift in an editor's timeline.", r.constant_fps, Msg.Knob(.ConstantFps))
+        switch_row(mut v, "hdr", "Allow HDR", "Off keeps colours standard.", r.hdr, Msg.Knob(.Hdr))
+    }
+}
+
+priv fn sound(mut v: ui.View<Msg>, r: Recipe) {
+    group(mut v, "sound", "SOUND") { mut v =>
+        if r.kind is .Audio {
+            knob(mut v, "format", "Format") { mut v =>
+                let all: [Sound; 6] = [.Best, .M4a, .Mp3, .Wav, .Flac, .Opus]
+                let on = spot(all, r.sound, 0)
+                choices(mut v, "pick", ["Best", "M4A", "MP3", "WAV", "FLAC", "Opus"], on) { i => Msg.Knob(.Sound(all[i])) }
+            }
+            knob(mut v, "kbps", "Bitrate") { mut v =>
+                choices(mut v, "pick", ["Auto", "128", "192", "256", "320"], at_of(KBPS, r.sound_kbps)) { i => Msg.Knob(.Kbps(KBPS[i])) }
+            }
+        }
+        switch_row(mut v, "level", "Level the loudness", "Evens it out to −16 LUFS.", r.normalize, Msg.Knob(.Normalize))
+    }
+}
+
+priv fn cut(mut v: ui.View<Msg>, a: App, r: Recipe) {
+    group(mut v, "cut", "TRIM") { mut v =>
+        switch_row(mut v, "on", "Only a part", "Downloads just that stretch.", r.trim, Msg.Knob(.Trim))
+        if r.trim {
+            times_row(mut v, a)
+            let bad_from = a.from_text.len() > 0 && parse_clock(a.from_text) is .None
+            let bad_to = a.to_text.len() > 0 && parse_clock(a.to_text) is .None
+            let backwards = r.to_s > 0 && r.to_s <= r.from_s
+            if bad_from || bad_to {
+                words(mut v, "note", "Write times like 1:30 or 1:02:03.", 11.5, ui.FACE_REGULAR, tint(AMBER, 0.9))
+            } else if backwards {
+                words(mut v, "note", "The end is before the start.", 11.5, ui.FACE_REGULAR, tint(AMBER, 0.9))
+            } else if r.to_s > r.from_s {
+                words(mut v, "note", "${clock(r.to_s - r.from_s)} long", 11.5, ui.FACE_REGULAR, faint())
+            }
+        }
+        switch_row(mut v, "split", "Split by chapters", "One file for each chapter.", r.split_chapters, Msg.Knob(.SplitChapters))
+    }
+}
+
+priv fn captions(mut v: ui.View<Msg>, r: Recipe) {
+    group(mut v, "subs", "SUBTITLES") { mut v =>
+        let all: [Subs; 3] = [.Off, .Embed, .Sidecar]
+        let on = spot(all, r.subs, 0)
+        choices(mut v, "pick", ["Off", "Inside the file", "Beside it"], on) { i => Msg.Knob(.Subs(all[i])) }
+        if !(r.subs is .Off) {
+            text_knob(mut v, "langs", "Languages", "en, es, ja", r.sub_langs)
+            if r.subs is .Sidecar {
+                knob(mut v, "format", "Format") { mut v =>
+                    let kinds: [SubFormat; 3] = [.Srt, .Vtt, .Ass]
+                    let at = spot(kinds, r.sub_format, 0)
+                    choices(mut v, "pick", ["SRT", "VTT", "ASS"], at) { i => Msg.Knob(.SubFormat(kinds[i])) }
+                }
+            }
+            switch_row(mut v, "auto", "Machine-made too", "When nobody wrote any.", r.auto_subs, Msg.Knob(.AutoSubs))
+        }
+    }
+}
+
+priv fn extras(mut v: ui.View<Msg>, r: Recipe) {
+    group(mut v, "extras", "EXTRAS") { mut v =>
+        switch_row(mut v, "meta", "Title and details in the file", "", r.embed_metadata, Msg.Knob(.Metadata))
+        switch_row(mut v, "chapters", "Chapters in the file", "", r.embed_chapters, Msg.Knob(.Chapters))
+        switch_row(mut v, "cover", "Thumbnail as cover", "", r.embed_thumbnail, Msg.Knob(.EmbedThumb))
+        switch_row(mut v, "thumb", "Save the thumbnail too", "", r.save_thumbnail, Msg.Knob(.SaveThumb))
+        knob(mut v, "sponsor", "Sponsor segments") { mut v =>
+            let all: [Sponsor; 3] = [.Off, .Mark, .Remove]
+            let on = spot(all, r.sponsor, 0)
+            choices(mut v, "pick", ["Leave", "Mark as chapters", "Cut out"], on) { i => Msg.Knob(.Sponsor(all[i])) }
+        }
+        switch_row(mut v, "live", "Live streams from the start", "", r.live_from_start, Msg.Knob(.Live))
+    }
+}
+
+priv fn files(mut v: ui.View<Msg>, r: Recipe) {
+    group(mut v, "files", "FILES") { mut v =>
+        text_knob(mut v, "folder", "Subfolder", "none", r.folder)
+        text_knob(mut v, "name", "File name", "{title}", r.template)
+        words(mut v, "preview", preview(r.template), 11.5, ui.FACE_REGULAR, faint())
+        token_rows(mut v)
+        knob(mut v, "same", "If the file exists") { mut v =>
+            let kinds: [Duplicate; 3] = [.Skip, .Overwrite, .Number]
+            let on = spot(kinds, r.duplicates, 0)
+            choices(mut v, "pick", ["Skip", "Replace", "Add a number"], on) { i => Msg.Knob(.Duplicates(kinds[i])) }
+        }
+        switch_row(mut v, "plain", "Plain file names", "No spaces or odd characters.", r.plain_names, Msg.Knob(.PlainNames))
+    }
+}
+
+priv fn network(mut v: ui.View<Msg>, r: Recipe) {
+    group(mut v, "net", "NETWORK") { mut v =>
+        knob(mut v, "limit", "Speed limit, MB/s") { mut v =>
+            choices(mut v, "pick", ["None", "1", "5", "10", "25"], at_of(LIMITS, r.limit_kbps)) { i => Msg.Knob(.Limit(LIMITS[i])) }
+        }
+        knob(mut v, "pieces", "Pieces at once") { mut v =>
+            choices(mut v, "pick", ["1", "2", "4", "8", "16"], at_of(PIECES, r.fragments)) { i => Msg.Knob(.Fragments(PIECES[i])) }
+        }
+        knob(mut v, "tries", "Retries") { mut v =>
+            choices(mut v, "pick", ["None", "3", "10", "30"], at_of(TRIES, r.retries)) { i => Msg.Knob(.Retries(TRIES[i])) }
+        }
+        knob(mut v, "sleep", "Wait between requests, seconds") { mut v =>
+            choices(mut v, "pick", ["None", "2", "5", "10"], at_of(SLEEPS, r.sleep_s)) { i => Msg.Knob(.Sleep(SLEEPS[i])) }
+        }
+        knob(mut v, "cookies", "Signed in as, from") { mut v =>
+            let one: [Browser; 4] = [.None, .Safari, .Chrome, .Firefox]
+            let two: [Browser; 4] = [.Brave, .Edge, .Vivaldi, .Opera]
+            let a = spot(one, r.cookies, 99)
+            let b = spot(two, r.cookies, 99)
+            choices(mut v, "one", ["Nobody", "Safari", "Chrome", "Firefox"], a) { i => Msg.Knob(.Cookies(one[i])) }
+            choices(mut v, "two", ["Brave", "Edge", "Vivaldi", "Opera"], b) { i => Msg.Knob(.Cookies(two[i])) }
+        }
+        if r.cookies is .Safari {
+            words(mut v, "safari", "Safari needs Full Disk Access for Leech in System Settings.", 11.5, ui.FACE_REGULAR, faint())
+        }
+        text_knob(mut v, "proxy", "Proxy", "socks5://127.0.0.1:1080", r.proxy)
+    }
+}
+
+priv fn expert(mut v: ui.View<Msg>, a: App, r: Recipe) {
+    group(mut v, "expert", "ADVANCED") { mut v =>
+        text_knob(mut v, "extra", "Extra yt-dlp arguments", "--write-comments", r.extra)
+        if r.extra.trim().len() > 0 {
+            match split_extra(r.extra) {
+                .Ok(list) => words(mut v, "note", count(list.len(), "argument", "arguments"), 11.5, ui.FACE_REGULAR, faint())
+                .Err(why) => words(mut v, "note", why, 11.5, ui.FACE_REGULAR, tint(AMBER, 0.9))
+            }
+        }
+        copy_row(mut v, a)
+    }
+}
+
+/// The drawer itself. Drawn at the root so it floats over the list.
+pub fn drawer(mut v: ui.View<Msg>, a: App) {
+    let r = a.aimed()
+    let x = a.w - DRAWER_W
+    v.stack("drawer", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.col("frame", ui.Box { h: .Fill, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let panel = ui.Style {
+                bg: .Some(ui.Color.srgb(22, 9, 12, 1.0)), border_w: 1.0, border: .Some(tint(BONE, 0.06)),
+                shadow_blur: 40.0, shadow_dy: 0.0, shadow_alpha: 0.6, blocks_input: true, overlay: true,
+            }
+            v.col("panel", ui.Box { w: .Fixed { pt: DRAWER_W }, h: .Fill, style: v.style(panel) }) { mut v =>
+                v.row("head", ui.Box { h: .Fixed { pt: 52.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 20.0, top: TOP - 30.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+                    v.col("text", ui.Box { gap: 1.0 }) { mut v =>
+                        words_fill(mut v, "title", "Options", 15.0, ui.FACE_SEMIBOLD, ink())
+                        let whose = if a.target == 0 { "For new links" } else {
+                            let j = a.q.job(a.target)
+                            if j is .Some(job) { fit(mut v, if job.title.len() > 0 { job.title } else { job.url }, face(11.5, ui.FACE_REGULAR), DRAWER_W - 90.0) } else { "" }
+                        }
+                        words_fill(mut v, "whose", whose, 11.5, ui.FACE_REGULAR, faint())
+                    }
+                    round(mut v, "close", "Close options", "xmark", 28.0, .Quiet, Msg.CloseTweak)
+                }
+                hairline(mut v, "rule")
+                v.scroll("knobs", ui.Box { h: .Fill, gap: 24.0, pad: ui.Insets { left: 20.0, top: 16.0, right: 20.0, bottom: 20.0 } }) { mut v =>
+                    let kinds: [Kind; 2] = [.Video, .Audio]
+                    choices(mut v, "kind", ["Video", "Sound only"], if r.kind is .Video { 0 } else { 1 }) { i => Msg.Knob(.Kind(kinds[i])) }
+                    if r.kind is .Video { picture(mut v, r) }
+                    sound(mut v, r)
+                    cut(mut v, a, r)
+                    if r.kind is .Video { captions(mut v, r) }
+                    extras(mut v, r)
+                    files(mut v, r)
+                    network(mut v, r)
+                    expert(mut v, a, r)
+                }
+                hairline(mut v, "rule2")
+                v.row("foot", ui.Box { h: .Fixed { pt: 56.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
+                    press(mut v, "save", "Save as preset", .Ghost, 32.0, Msg.SavePreset)
+                    if a.target == 0 && a.tweaked { press(mut v, "update", "Update “${clip(a.draft.name, 14)}”", .Quiet, 32.0, Msg.UpdatePreset) }
+                }
+            }
+        }
+    }
+}
