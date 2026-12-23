@@ -1,0 +1,70 @@
+/// `leech --shots DIR`: stills of every screen with made-up downloads, drawn without a window.
+/// Look at them after every change to the interface or the liquid.
+namespace leech
+
+priv fn fake(mut q: Queue, title: str, who: str, length: u64, recipe: Recipe, stage: Stage, fraction: f64) -> u64 {
+    let id = q.add("https://example.com/watch?v=${q.next_id}", recipe.clone(), .Queued)
+    q.described(id, title, who, length, "")
+    if q.find(id) is .Some(i) {
+        q.jobs[i].stage = stage
+        q.jobs[i].progress = Progress { fraction, done_bytes: (fraction * 184000000.0).to_u64(), total_bytes: 184000000, speed: 12300000, eta_s: 96 }
+    }
+    id
+}
+
+/// A queue with one job in every stage.
+pub fn demo() -> App {
+    let list = presets()
+    let q = Queue.new(3)
+    let _ = fake(mut q, "How a mechanical watch works, in slow motion", "Slow Lab", 754, list[0], .Downloading, 0.37)
+    let _ = fake(mut q, "Tokyo at night, 4K walk through Shinjuku in the rain with binaural street sound", "Rambalac", 3723, list[2], .Converting, 0.62)
+    let _ = fake(mut q, "Interview raw take 3", "Studio B", 1290, list[0], .Downloading, 0.08)
+    let _ = fake(mut q, "Drum break loop 92 bpm", "Loopcloud", 31, list[5], .Queued, 0.0)
+    let _ = fake(mut q, "Synthwave mix for late edits", "Night Drive", 3604, list[6], .Paused, 0.54)
+    let _ = fake(mut q, "Big Buck Bunny", "Blender Foundation", 596, list[1], .Done, 1.0)
+    let bad = fake(mut q, "Members-only behind the scenes", "Some Channel", 420, list[0], .Failed, 0.0)
+    if q.find(bad) is .Some(i) {
+        q.jobs[i].fault = .Some(Fault { kind: .SignIn, title: "Sign-in needed", hint: "Turn on Cookies from browser in Options, then try again." })
+    }
+    let _ = fake(mut q, "Lens test chart, 60 fps", "Optics", 64, list[3], .Ready, 0.0)
+    let app = App.new(Settings { folder: "/Users/you/Movies/Leech" }, move list, move q)
+    app.image = ui.ImageId.external(SLOT)
+    app.selected = 2
+    app
+}
+
+priv fn snap(mut sh: ui.Window, liquid: Liquid, mut scene: ui.Scene<Msg>, a: App, mut sim: Sim, file: str) -> bool needs { ui.WindowHost, ui.MacUnsafeHost, Gpu } {
+    // Twice: the first pass lays the rows out, the second draws the liquid under where they landed.
+    for pass in 0..2u64 {
+        let _ = sim.step(a.q, 0.5, true)
+        sim.clock = 3.0 + pass.to_f32()
+        scene.invalidate()
+        let kind = scene.step_host(a, mut sh)
+        let veins = veins_on_screen(scene, a)
+        sim.place(veins.view_of(), room_of(scene, a))
+        let _ = sim.step(a.q, 0.5, true)
+        if !liquid.draw(mut sh, sim.look(veins.view_of(), false), a.w, a.h, 2.0) { return false }
+        let shown: ui.engine.FrameKind = if kind is .Idle { .Paint } else { kind }
+        sh.encode(scene, shown)
+        let _ = sh.present_offscreen(mut scene, shown, false)
+    }
+    sh.screenshot(file)
+}
+
+pub fn shots(dir: str) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu } {
+    let .Some(liquid) = Liquid.open() else { return 3 }
+    let sh = ui.Window.open(WIDTH, HEIGHT, "Leech", .Dark, ui.SurfaceMode.Headless {})
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let scene = ui.Scene.open<Msg>(2048, WIDTH, HEIGHT)
+    let sim = Sim.new()
+    let a = demo()
+    if !snap(mut sh, liquid, mut scene, a, mut sim, "${dir}/queue.png") { return 5 }
+    a.menu = "preset"
+    if !snap(mut sh, liquid, mut scene, a, mut sim, "${dir}/presets.png") { return 5 }
+    let b = App.new(Settings { folder: "/Users/you/Movies/Leech" }, presets(), Queue.new(3))
+    b.image = ui.ImageId.external(SLOT)
+    let sim2 = Sim.new()
+    if !snap(mut sh, liquid, mut scene, b, mut sim2, "${dir}/empty.png") { return 5 }
+    0
+}
