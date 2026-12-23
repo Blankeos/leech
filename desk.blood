@@ -35,3 +35,40 @@ pub fn place(which: u64) -> str needs { Desk } {
     }
     std.text.from_utf8_lossy(out.view_of()[0..n])
 }
+
+/// The network and files, through `mac/net.m`. Nothing here waits: start, then ask how it went.
+pub extern service Net {
+    fn fetch_start(url: [u8], path: [u8]) -> u64 = "leech_fetch_start"
+    fn fetch_text_start(url: [u8]) -> u64 = "leech_fetch_text_start"
+    fn fetch_status(handle: u64) -> i64 = "leech_fetch_status"
+    fn fetch_done(handle: u64) -> u64 = "leech_fetch_done"
+    fn fetch_total(handle: u64) -> u64 = "leech_fetch_total"
+    fn fetch_text(handle: u64, mut out: [u8]) -> u64 = "leech_fetch_text"
+    fn fetch_cancel(handle: u64) = "leech_fetch_cancel"
+    fn fetch_free(handle: u64) = "leech_fetch_free"
+    fn sha256(path: [u8], mut out: [u8]) -> u64 = "leech_sha256"
+    fn thumb_start(url: [u8], w: u64, h: u64) -> u64 = "leech_thumb_start"
+    fn thumb_status(handle: u64) -> i64 = "leech_thumb_status"
+    fn thumb_read(handle: u64, mut out: [u8]) -> u64 = "leech_thumb_read"
+    fn thumb_free(handle: u64) = "leech_thumb_free"
+    fn disk_free(path: [u8]) -> i64 = "leech_disk_free"
+}
+
+/// The rest of the Mac's shell, through `mac/shell.m`.
+pub extern service Shell {
+    fn pick_folder(start: [u8], mut out: [u8]) -> u64 = "leech_pick_folder"
+    fn pick_file(ext: [u8], mut out: [u8]) -> u64 = "leech_pick_file"
+    fn save_file(name: [u8], mut out: [u8]) -> u64 = "leech_save_file"
+    fn drop_setup() = "leech_drop_setup"
+    fn drop_hover() -> u64 = "leech_drop_hover"
+    fn drop_take(mut out: [u8]) -> u64 = "leech_drop_take"
+    fn notify_setup() = "leech_notify_setup"
+    fn notify(title: [u8], body: [u8]) = "leech_notify"
+    fn dock_progress(fraction: f64) = "leech_dock_progress"
+    fn dock_badge(text: [u8]) = "leech_dock_badge"
+    fn sound(which: u64, pan: f64) = "leech_sound"
+    fn awake(on: u64) = "leech_awake"
+    fn menu_setup() = "leech_menu_setup"
+    fn menu_take() -> u64 = "leech_menu_take"
+    fn quitting() -> u64 = "leech_quitting"
+}

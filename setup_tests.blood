@@ -1,0 +1,40 @@
+namespace leech
+
+priv const SUMS: str = "5d8f2d0a6d1b3d3c0a4d7a1f0d6b9a2c1e3f5a7b9c0d2e4f6a8b0c1d3e5f7a9b  yt-dlp\n0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  yt-dlp_macos.zip\nabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd *yt-dlp_macos\n"
+
+test "the checksum of the named file is found" {
+    assert listed_sum(SUMS, "yt-dlp_macos.zip") == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert listed_sum(SUMS, "yt-dlp_macos") == "abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd"
+}
+
+test "a file the release does not list has no checksum" {
+    assert listed_sum(SUMS, "yt-dlp_macos.zi") == ""
+    assert listed_sum("", "yt-dlp_macos.zip") == ""
+    assert listed_sum("<html>Not Found</html>", "yt-dlp_macos.zip") == ""
+}
+
+test "a line with a broken checksum is not trusted" {
+    assert listed_sum("0123  yt-dlp_macos.zip\n", "yt-dlp_macos.zip") == ""
+    assert listed_sum("zz23456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  yt-dlp_macos.zip\n", "yt-dlp_macos.zip") == ""
+    assert !is_sum("")
+    assert !is_sum("0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef")
+}
+
+test "progress only moves forward through the phases" {
+    let s = Setup {}
+    let last = -1.0
+    let order: Vec<Phase> = [.Asking, .Sums, .Fetching, .Checking, .Unpacking, .Warming, .Done]
+    for p in order {
+        s.phase = p
+        assert s.fraction() > last
+        last = s.fraction()
+        assert s.line().len() > 0
+    }
+    assert !s.busy()
+}
+
+test "a failure shows its reason and is not busy" {
+    let s = Setup { phase: .Failed, trouble: fetch_trouble(1) }
+    assert !s.busy()
+    assert s.line() == "No connection. Check the network and try again."
+}

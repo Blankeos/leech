@@ -47,3 +47,196 @@ pub fn Setup.fraction(s: Setup) -> f64 {
         .Done => 1.0
     }
 }
+
+pub const SUMS_URL: str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS"
+pub const ZIP_URL: str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos.zip"
+pub const ZIP_NAME: str = "yt-dlp_macos.zip"
+
+/// The checksum the release lists for `name`. Empty when it lists none.
+pub fn listed_sum(sums: str, name: str) -> str {
+    for line in std.text.lines(sums) {
+        let parts = std.text.split_whitespace(line)
+        if parts.len() != 2 { continue }
+        let file = if parts[1].starts_with("*") { "${parts[1][1..parts[1].len()]}" } else { parts[1].clone() }
+        if file == name && is_sum(parts[0]) { return parts[0].clone() }
+    }
+    ""
+}
+
+/// Sixty-four lower-case hex digits, as the release writes them.
+pub fn is_sum(text: str) -> bool {
+    if text.len() != 64 { return false }
+    for b in std.bytes.of_str(text) {
+        let digit = b >= 48u8 && b <= 57u8
+        let low = b >= 97u8 && b <= 102u8
+        if !(digit || low) { return false }
+    }
+    true
+}
+
+/// Plain words for a fetch that failed, with a way out.
+pub fn fetch_trouble(status: i64) -> str {
+    match status {
+        1 => "No connection. Check the network and try again."
+        2 => "GitHub said no. Try again in a minute."
+        3 => "Could not write the file. Is the disk full?"
+        4 => "Stopped."
+        _ => "The download broke off. Try again."
+    }
+}
+
+/// Fetches yt-dlp into the app's folder, one small step each turn of the loop.
+pub struct Installer {
+    support: str
+    handle: u64 = 0
+    proc: u64 = 0
+    /// The checksum the release lists, and the one already installed.
+    want: str = ""
+    have: str = ""
+    /// Only look: stop after comparing checksums when nothing is new.
+    only_if_new: bool = false
+    version: Vec<u8> = []
+}
+
+pub fn Installer.new(support: str) -> Installer { Installer { support: support.clone() } }
+
+priv fn bin_dir(support: str) -> str { std.path.join(support, "bin") }
+priv fn zip_path(support: str) -> str { std.path.join(bin_dir(support), ZIP_NAME) }
+priv fn fresh_dir(support: str) -> str { std.path.join(bin_dir(support), "yt-dlp_macos.new") }
+priv fn home_dir(support: str) -> str { std.path.join(bin_dir(support), "yt-dlp_macos") }
+priv fn sum_path(support: str) -> str { std.path.join(bin_dir(support), "yt-dlp.sha256") }
+
+/// The path of the yt-dlp this app installs.
+pub fn own_ytdlp(support: str) -> str { std.path.join(home_dir(support), "yt-dlp_macos") }
+
+priv fn hush_tree(path: str) needs { std.sys.Fs } {
+    try { std.sys.Fs.remove_tree(path)? } catch { std.sys.IoError { .. } => () }
+}
+
+priv fn give_up(mut s: Setup, why: str) {
+    s.phase = .Failed
+    s.trouble = why.clone()
+}
+
+/// Starts fetching. With `only_if_new`, nothing is downloaded when the installed one is current.
+pub fn Installer.begin(mut i: Installer, mut s: Setup, only_if_new: bool) needs { Net, std.sys.Fs } {
+    if s.busy() { return }
+    i.only_if_new = only_if_new
+    i.have = try { "${std.sys.Fs.read_text(sum_path(i.support))?.trim()}" } catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
+    s.trouble = ""
+    s.done_bytes = 0
+    s.total_bytes = 0
+    i.handle = Net.fetch_text_start(SUMS_URL)
+    if i.handle == 0 { give_up(mut s, "Could not start. Try again."); return }
+    s.phase = .Sums
+}
+
+/// One turn. Returns true when something changed that the window should show.
+pub fn Installer.turn(mut i: Installer, mut s: Setup) -> bool needs { Net, Proc, std.sys.Fs } {
+    match s.phase {
+        .Sums => {
+            let st = Net.fetch_status(i.handle)
+            if st < 0 { return false }
+            let text = if st == 0 {
+                let out: Vec<u8> = Vec.filled(65536, 0u8)
+                let n = { let into: [u8] = out.slice_mut(0, 65536); Net.fetch_text(i.handle, mut into) }
+                std.text.from_utf8_lossy(out.view_of()[0..n])
+            } else { "" }
+            Net.fetch_free(i.handle)
+            i.handle = 0
+            if st != 0 { give_up(mut s, fetch_trouble(st)); return true }
+            i.want = listed_sum(text, ZIP_NAME)
+            if i.want.len() == 0 { give_up(mut s, "The release lists no checksum, so nothing was installed. Try again later."); return true }
+            if i.only_if_new && i.want == i.have {
+                s.phase = .Done
+                s.latest = "same"
+                return true
+            }
+            try { std.sys.Fs.make_dir_all(bin_dir(i.support))? } catch { std.sys.IoError { .. } => () }
+            i.handle = Net.fetch_start(ZIP_URL, zip_path(i.support))
+            if i.handle == 0 { give_up(mut s, "Could not start. Try again."); return true }
+            s.phase = .Fetching
+            true
+        }
+        .Fetching => {
+            let st = Net.fetch_status(i.handle)
+            let done = Net.fetch_done(i.handle)
+            let changed = done != s.done_bytes
+            s.done_bytes = done
+            s.total_bytes = Net.fetch_total(i.handle)
+            if st < 0 { return changed }
+            Net.fetch_free(i.handle)
+            i.handle = 0
+            if st != 0 { give_up(mut s, fetch_trouble(st)); return true }
+            s.phase = .Checking
+            true
+        }
+        .Checking => {
+            let out: Vec<u8> = Vec.filled(64, 0u8)
+            let n = { let into: [u8] = out.slice_mut(0, 64); Net.sha256(zip_path(i.support), mut into) }
+            let got = std.text.from_utf8_lossy(out.view_of()[0..n])
+            if n != 64 || got != i.want {
+                try { std.sys.Fs.remove(zip_path(i.support))? } catch { std.sys.IoError { .. } => () }
+                give_up(mut s, "The download did not match its checksum, so it was thrown away. Try again.")
+                return true
+            }
+            hush_tree(fresh_dir(i.support))
+            let args: Vec<u8> = []
+            for word in ["/usr/bin/ditto", "-x", "-k", zip_path(i.support), fresh_dir(i.support)] {
+                for b in std.bytes.of_str(word) { args.push(b) }
+                args.push(0u8)
+            }
+            i.proc = Proc.start(args.view_of())
+            if i.proc == 0 { give_up(mut s, "Could not unpack it. Try again."); return true }
+            s.phase = .Unpacking
+            true
+        }
+        .Unpacking => {
+            let scratch: Vec<u8> = Vec.filled(4096, 0u8)
+            let _ = { let into: [u8] = scratch.slice_mut(0, 4096); Proc.read(i.proc, 0, mut into) }
+            let _ = { let into: [u8] = scratch.slice_mut(0, 4096); Proc.read(i.proc, 1, mut into) }
+            let code = Proc.status(i.proc)
+            if code < 0 { return false }
+            Proc.free(i.proc)
+            i.proc = 0
+            try { std.sys.Fs.remove(zip_path(i.support))? } catch { std.sys.IoError { .. } => () }
+            let program = std.path.join(fresh_dir(i.support), "yt-dlp_macos")
+            let there = try { std.sys.Fs.exists(program)? } catch { std.sys.IoError { .. } => false }
+            if code != 0 || !there { hush_tree(fresh_dir(i.support)); give_up(mut s, "Could not unpack it. Try again."); return true }
+            hush_tree(home_dir(i.support))
+            let moved = try { std.sys.Fs.rename(fresh_dir(i.support), home_dir(i.support))?; true } catch { std.sys.IoError { .. } => false }
+            if !moved { give_up(mut s, "Could not put it in place. Try again."); return true }
+            try { std.sys.Fs.write(sum_path(i.support), std.bytes.of_str(i.want))? } catch { std.sys.IoError { .. } => () }
+            i.have = i.want.clone()
+            // Its first start unpacks itself and is slow. Do it now, not on the first download.
+            let args: Vec<u8> = []
+            for word in [own_ytdlp(i.support), "--version"] {
+                for b in std.bytes.of_str(word) { args.push(b) }
+                args.push(0u8)
+            }
+            i.version = []
+            i.proc = Proc.start(args.view_of())
+            if i.proc == 0 { s.phase = .Done; return true }
+            s.phase = .Warming
+            true
+        }
+        .Warming => {
+            let scratch: Vec<u8> = Vec.filled(256, 0u8)
+            let n = { let into: [u8] = scratch.slice_mut(0, 256); Proc.read(i.proc, 0, mut into) }
+            for k in 0..n { i.version.push(scratch[k]) }
+            let _ = { let into: [u8] = scratch.slice_mut(0, 256); Proc.read(i.proc, 1, mut into) }
+            let code = Proc.status(i.proc)
+            if code < 0 { return false }
+            Proc.free(i.proc)
+            i.proc = 0
+            if code != 0 { give_up(mut s, "It was installed but would not start. Try again."); return true }
+            s.latest = "${std.text.from_utf8_lossy(i.version.view_of()).trim()}"
+            s.phase = .Done
+            true
+        }
+        _ => false
+    }
+}
