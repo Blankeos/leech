@@ -1,0 +1,342 @@
+/// Runs yt-dlp, ffprobe and ffmpeg for the queue, and reads what they print.
+/// Nothing here waits: every call looks at what has arrived and returns.
+namespace leech
+
+/// What one child process is for.
+@derive(Copy, Eq, Show)
+pub enum Work { Info, Fetch, Probe, Convert }
+
+/// One child process and what has been read from it so far.
+pub struct Run {
+    job: u64
+    work: Work
+    handle: u64
+    /// Bytes of a line that has not ended yet, for each stream.
+    out: Vec<u8> = []
+    err: Vec<u8> = []
+    /// Everything on stdout, for the replies that are one document.
+    reply: Vec<u8> = []
+    /// What went wrong, as the program said it.
+    errors: str = ""
+    meter: Meter = Meter {}
+    /// The finished file, once yt-dlp names it.
+    file: str = ""
+    /// Where ffmpeg writes.
+    target: str = ""
+    /// Seconds of picture or sound, to turn ffmpeg's clock into a fraction.
+    length: f64 = 0.0
+    /// The person stopped it: its ending means nothing.
+    dropped: bool = false
+}
+
+/// How many links are looked up at once.
+pub const LOOKS: u64 = 4
+priv const CHUNK: u64 = 16384
+priv const ERRORS_KEPT: u64 = 6000
+priv const REPLY_CAP: u64 = 33554432
+
+pub struct Engine {
+    tools: Tools
+    /// A JavaScript runtime for yt-dlp, as `name:path`. Empty when none was found.
+    runtime: str = ""
+    runs: Vec<Run> = []
+    /// Links waiting for a free lookup.
+    looks: Vec<u64> = []
+    scratch: Vec<u8> = Vec.filled(16384, 0u8)
+}
+
+pub fn Engine.new(move tools: Tools, runtime: str) -> Engine {
+    Engine { tools, runtime: runtime.clone() }
+}
+
+/// True while any child process is alive.
+pub fn Engine.busy(e: Engine) -> bool { e.runs.len() > 0 || e.looks.len() > 0 }
+
+priv fn blob(program: str, args: Vec<str>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    push_word(mut out, program)
+    for a in args { push_word(mut out, a) }
+    out
+}
+
+priv fn push_word(mut out: Vec<u8>, word: [u8]) {
+    for b in word { out.push(b) }
+    out.push(0u8)
+}
+
+priv fn launch(program: str, args: Vec<str>) -> u64 needs { Proc } {
+    let b = blob(program, args)
+    Proc.start(b.view_of())
+}
+
+/// Moves what a stream has printed into `into`. Returns how many bytes came.
+priv fn drain(mut e: Engine, handle: u64, which: u64, mut into: Vec<u8>) -> u64 needs { Proc } {
+    let total: u64 = 0
+    loop {
+        let n = {
+            let s: [u8] = e.scratch.slice_mut(0, CHUNK)
+            Proc.read(handle, which, mut s)
+        }
+        if n == 0 { break }
+        for i in 0..n { into.push(e.scratch[i]) }
+        total += n
+        if total > 4 * 1048576 { break }
+    }
+    total
+}
+
+/// Takes the finished lines out of `bytes`, leaving the unfinished tail.
+pub fn take_lines(mut bytes: Vec<u8>) -> Vec<str> {
+    let lines: Vec<str> = []
+    let start: u64 = 0
+    let n = bytes.len()
+    for i in 0..n {
+        let b = bytes[i]
+        if b == 10u8 || b == 13u8 {
+            if i > start { lines.push(std.text.from_utf8_lossy(bytes.view_of()[start..i])) }
+            start = i + 1
+        }
+    }
+    if start > 0 {
+        let rest: Vec<u8> = []
+        for i in start..n { rest.push(bytes[i]) }
+        bytes.clear()
+        for b in rest { bytes.push(b) }
+    }
+    lines
+}
+
+priv fn keep_error(mut r: Run, line: str) {
+    if r.errors.len() > ERRORS_KEPT { return }
+    r.errors = "${r.errors}${line}\n"
+}
+
+priv fn with_runtime(e: Engine, move args: Vec<str>) -> Vec<str> {
+    if e.runtime.len() == 0 { return args }
+    let out: Vec<str> = ["--js-runtimes", e.runtime.clone()]
+    for a in args { out.push(a.clone()) }
+    out
+}
+
+priv fn missing_tool() -> Fault {
+    Fault { kind: .Unknown, title: "yt-dlp is missing", hint: "Open Settings and get it again.", detail: "" }
+}
+
+priv fn start_look(mut e: Engine, mut a: App, id: u64) needs { Proc } {
+    let .Some(j) = a.q.job(id) else { return }
+    if !(j.stage is .Looking) { return }
+    if e.tools.ytdlp.len() == 0 { a.broke(id, missing_tool()); return }
+    let h = launch(e.tools.ytdlp, with_runtime(e, info_args(j.url, j.recipe, e.tools)))
+    if h == 0 { a.broke(id, missing_tool()); return }
+    e.runs.push(Run { job: id, work: .Info, handle: h })
+}
+
+priv fn start_fetch(mut e: Engine, mut a: App, id: u64) needs { Proc } {
+    let .Some(j) = a.q.job(id) else { return }
+    a.q.started(id)
+    if e.tools.ytdlp.len() == 0 { a.broke(id, missing_tool()); return }
+    let h = launch(e.tools.ytdlp, with_runtime(e, download_args(j.recipe, a.settings, j.url, e.tools)))
+    if h == 0 { a.broke(id, missing_tool()); return }
+    let subs: u64 = if j.recipe.subs is .Off { 0 } else { 1 }
+    let sound_only = j.recipe.kind is .Audio
+    e.runs.push(Run { job: id, work: .Fetch, handle: h, meter: Meter.planned(subs, if sound_only { 1 } else { 2 }, sound_only) })
+}
+
+/// Does this recipe need ffmpeg after the download.
+pub fn needs_convert(r: Recipe) -> bool {
+    if r.split_chapters { return false }
+    !(r.encode is .Keep) || r.constant_fps || r.normalize
+}
+
+priv fn tool(e: Engine, name: str) -> str {
+    if e.tools.ffmpeg_dir.len() == 0 { name.clone() } else { std.path.join(e.tools.ffmpeg_dir, name) }
+}
+
+priv fn quiet_remove(path: str) needs { std.sys.Fs } {
+    if path.len() == 0 { return }
+    try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => () }
+}
+
+/// Seconds the finished file should run for.
+priv fn span(j: Job) -> f64 {
+    if j.recipe.trim && j.recipe.to_s > j.recipe.from_s { return (j.recipe.to_s - j.recipe.from_s).to_f64() }
+    if j.recipe.trim && j.duration_s > j.recipe.from_s { return (j.duration_s - j.recipe.from_s).to_f64() }
+    j.duration_s.to_f64()
+}
+
+/// One line from a download.
+priv fn fetch_line(mut r: Run, mut a: App, line: str) {
+    match read_line(line) {
+        .Tick(t) => {
+            let p = r.meter.take(t)
+            a.q.progress(r.job, p, r.meter.label())
+        }
+        .Post { status, name } => {
+            r.meter.post(status, name)
+            let p = r.meter.progress()
+            a.q.progress(r.job, p, r.meter.label())
+        }
+        .File { path } => r.file = path.clone()
+        .Already { path } => r.file = path.clone()
+        .Error { text } => keep_error(mut r, "ERROR: ${text}")
+        .Warning { text } => keep_error(mut r, "WARNING: ${text}")
+        .Dest { .. } => {}
+        .Other => {}
+    }
+}
+
+/// A child process has ended. Returns the next one for the same job, if any.
+priv fn ended(mut e: Engine, mut a: App, mut r: Run, code: i64) -> Option<Run> needs { Proc, std.sys.Fs } {
+    if r.dropped {
+        if r.work is .Convert { quiet_remove(r.target) }
+        return .None
+    }
+    let .Some(j) = a.q.job(r.job) else { return .None }
+    match r.work {
+        .Info => {
+            if code != 0 { a.broke(r.job, explain(r.errors)); return .None }
+            let text = std.text.from_utf8_lossy(r.reply.view_of())
+            match read_info(text) {
+                .Ok(info) => a.found(r.job, info)
+                .Err(why) => a.broke(r.job, Fault { kind: .Unknown, title: "Could not read the page", hint: "Try again, or update yt-dlp in Settings.", detail: why.clone() })
+            }
+            .None
+        }
+        .Fetch => {
+            if code != 0 || r.file.len() == 0 {
+                let f = explain(r.errors)
+                a.broke(r.job, f)
+                return .None
+            }
+            if !needs_convert(j.recipe) { a.landed(r.job, r.file); return .None }
+            a.q.converting(r.job)
+            let h = launch(tool(e, "ffprobe"), probe_args(r.file))
+            if h == 0 { a.landed(r.job, r.file); return .None }
+            .Some(Run { job: r.job, work: .Probe, handle: h, file: r.file.clone() })
+        }
+        .Probe => {
+            let probe = parse_probe(std.text.from_utf8_lossy(r.reply.view_of()))
+            let target = converted_path(j.recipe, r.file)
+            let .Some(args) = convert_args(j.recipe, probe, r.file, target) else {
+                a.landed(r.job, r.file)
+                return .None
+            }
+            let h = launch(tool(e, "ffmpeg"), args)
+            if h == 0 {
+                a.broke(r.job, Fault { kind: .NoFfmpeg, title: "ffmpeg is missing", hint: "The download is kept as it came. Get ffmpeg in Settings.", detail: "" })
+                return .None
+            }
+            .Some(Run { job: r.job, work: .Convert, handle: h, file: r.file.clone(), target, length: span(j) })
+        }
+        .Convert => {
+            if code != 0 {
+                quiet_remove(r.target)
+                a.broke(r.job, Fault { kind: .Unknown, title: "Could not convert", hint: "The download is kept as it came.", detail: r.errors.clone() })
+                return .None
+            }
+            let final = replace_original(r.file, r.target)
+            a.landed(r.job, final)
+            .None
+        }
+    }
+}
+
+/// Puts the converted file in place of the download. Returns where it ended up.
+priv fn replace_original(original: str, made: str) -> str needs { std.sys.Fs } {
+    let same_kind = (std.path.extension(original) ?? "") == (std.path.extension(made) ?? "")
+    if same_kind {
+        let moved = try { std.sys.Fs.rename(made, original)?; true } catch { std.sys.IoError { .. } => false }
+        return if moved { original.clone() } else { made.clone() }
+    }
+    quiet_remove(original)
+    made.clone()
+}
+
+/// Reads one process. Returns its exit code once it has ended and all its output is read.
+priv fn read_run(mut e: Engine, mut a: App, mut r: Run) -> Option<i64> needs { Proc } {
+    let got = drain(mut e, r.handle, 0, mut r.out)
+    let _ = drain(mut e, r.handle, 1, mut r.err)
+    match r.work {
+        .Info | .Probe => {
+            if got > 0 && r.reply.len() < REPLY_CAP {
+                for b in r.out { r.reply.push(b) }
+            }
+            r.out.clear()
+            for line in take_lines(mut r.err) { keep_error(mut r, line) }
+        }
+        .Fetch => {
+            for line in take_lines(mut r.out) { fetch_line(mut r, mut a, line) }
+            for line in take_lines(mut r.err) { fetch_line(mut r, mut a, line) }
+        }
+        .Convert => {
+            for line in take_lines(mut r.out) {
+                if ffmpeg_progress(line, r.length) is .Some(f) {
+                    a.q.progress(r.job, Progress { fraction: f }, "converting")
+                }
+            }
+            for line in take_lines(mut r.err) { keep_error(mut r, line) }
+        }
+    }
+    let code = Proc.status(r.handle)
+    if code < 0 && !(code == -2) { return .None }
+    .Some(code)
+}
+
+/// One turn: start what is due, read what has arrived, finish what has ended.
+/// True when anything changed that the window should show.
+pub fn Engine.pump(mut e: Engine, mut a: App) -> bool needs { Proc, std.sys.Fs } {
+    let changed = false
+    // What the person asked for since last time.
+    let rest: Vec<Todo> = []
+    for t in a.todo {
+        match t {
+            .Stop(id) => {
+                for r in mut e.runs {
+                    if r.job == id && !r.dropped {
+                        r.dropped = true
+                        Proc.stop(r.handle)
+                    }
+                }
+                e.looks.retain { x => x != id }
+            }
+            .Look(id) => e.looks.push(id)
+            _ => rest.push(t.clone())
+        }
+    }
+    a.todo = move rest
+
+    let looking = e.runs.count { r => r.work is .Info }
+    while looking < LOOKS && e.looks.len() > 0 {
+        let id = e.looks.remove_copy(0) ?? 0
+        start_look(mut e, mut a, id)
+        looking += 1
+        changed = true
+    }
+    for id in a.q.due() {
+        start_fetch(mut e, mut a, id)
+        changed = true
+    }
+
+    let runs = std.mem.take(mut e.runs)
+    let alive: Vec<Run> = []
+    for r in move runs {
+        let before = a.q.job(r.job)
+        let code = read_run(mut e, mut a, mut r)
+        if before != a.q.job(r.job) { changed = true }
+        if code is .Some(c) {
+            Proc.free(r.handle)
+            changed = true
+            if ended(mut e, mut a, mut r, c) is .Some(next) { alive.push(move next) }
+        } else {
+            alive.push(move r)
+        }
+    }
+    e.runs = move alive
+    changed
+}
+
+/// Stops every child process: the app is going away.
+pub fn Engine.stop_all(mut e: Engine) needs { Proc } {
+    for r in mut e.runs { r.dropped = true }
+    Proc.stop_all()
+}
