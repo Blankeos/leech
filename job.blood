@@ -1,0 +1,68 @@
+/// One download, from pasted link to finished file. Plain data, shared by the queue, the engine and the window.
+namespace leech
+
+/// Where a job is.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Stage {
+    /// Asking the site what the link is.
+    Looking
+    /// Known, shown for review, not started.
+    Ready
+    /// Waiting for a free lane.
+    Queued
+    Downloading
+    /// ffmpeg is re-encoding the finished download.
+    Converting
+    Paused
+    Done
+    Failed
+    Cancelled
+}
+
+/// How far a running job is. Zeroes mean "not known yet".
+@derive(Copy, Eq, Show, std.Json)
+pub struct Progress {
+    /// 0 to 1, over every file the job fetches.
+    fraction: f64 = 0.0
+    done_bytes: u64 = 0
+    total_bytes: u64 = 0
+    /// Bytes a second.
+    speed: u64 = 0
+    eta_s: u64 = 0
+}
+
+/// Why a job failed, in words a person can act on.
+@derive(Copy, Eq, Show, std.Json)
+pub enum FaultKind { SignIn, AgeGate, Region, Private, Gone, NoFormat, Outdated, Network, Busy, DiskFull, NoFfmpeg, Unsupported, NotLive, Unknown }
+
+@derive(Eq, Show, std.Json)
+pub struct Fault {
+    kind: FaultKind = .Unknown
+    /// A few words: "Sign-in needed".
+    title: str = ""
+    /// One sentence on the way out.
+    hint: str = ""
+    /// The last lines yt-dlp wrote, for the curious.
+    detail: str = ""
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Job {
+    id: u64 = 0
+    url: str = ""
+    title: str = ""
+    uploader: str = ""
+    duration_s: u64 = 0
+    /// Address of the thumbnail picture.
+    thumb: str = ""
+    recipe: Recipe = Recipe {}
+    stage: Stage = .Looking
+    progress: Progress = Progress {}
+    fault: Option<Fault> = .None
+    /// The finished file.
+    path: str = ""
+    /// What is happening now, a word or two: "video", "audio", "merging".
+    doing: str = ""
+    /// Times the job has been started, for retry limits.
+    tries: u64 = 0
+}
