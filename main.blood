@@ -1,6 +1,112 @@
+/// Opens the window and keeps it fed: events in, time forward, one picture out, then sleep.
 namespace leech
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("leech")
-    0
+pub const WIDTH: f32 = 920.0
+pub const HEIGHT: f32 = 640.0
+pub const SECOND: u64 = 1000000000
+
+/// The veins of the rows that are on screen, read from the last layout.
+pub fn veins_on_screen(scene: ui.Scene<Msg>, a: App) -> Vec<Vein> {
+    let out: Vec<Vein> = []
+    let list = ui.key("root").child("face").child("list")
+    for j in a.q.jobs {
+        if out.len() >= VEINS { break }
+        let id = list.child("row").index(j.id).child("job").child("under").child("vein")
+        if scene.rect_of(id) is .Some(r) {
+            if r.y + r.h > TOP && r.y < a.h - FOOT {
+                out.push(Vein { x: r.x, y: r.y, w: r.w, h: r.h, fill: j.progress.fraction.to_f32(), state: vein_state(j.stage), id: j.id })
+            }
+        }
+    }
+    out
+}
+
+/// Where the liquid's fixed points are, read from the last layout.
+pub fn room_of(scene: ui.Scene<Msg>, a: App) -> Room {
+    let face = ui.key("root").child("face")
+    let room = Room { w: a.w, h: a.h }
+    if scene.rect_of(face.child("list")) is .Some(r) {
+        room.top = r.y
+        room.bottom = r.y + r.h
+    }
+    if scene.rect_of(face.child("empty").child("drop")) is .Some(r) {
+        room.hero_x = r.x + r.w * 0.5
+        room.hero_y = r.y + r.h * 0.5
+    }
+    if scene.rect_of(face.child("bar").child("url")) is .Some(r) {
+        room.tap_x = r.x + 36.0
+        room.tap_y = r.y + r.h
+    }
+    room
+}
+
+priv fn run() -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Proc, std.sys.Stdio } {
+    let .Some(liquid) = Liquid.open() else { return 3 }
+    let sh = ui.Window.open(WIDTH, HEIGHT, "Leech", .Dark, ui.SurfaceMode.Standard { min_w_pt: 720.0, min_h_pt: 480.0 })
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    Desk.window_setup()
+
+    let settings = Settings { folder: place(DOWNLOADS) }
+    let app = App.new(move settings, presets(), Queue.new(3))
+    app.image = ui.ImageId.external(SLOT)
+    let sim = Sim.new()
+    let scene = ui.Scene.open<Msg>(2048, WIDTH, HEIGHT)
+
+    let none = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, none)
+    let text = ui.OutlineText {}
+    let last = Gpu.now()
+    let next = last
+    loop {
+        let now = Gpu.now()
+        let wait: u64 = if next > now { (next - now + 500000) / 1000000 } else { 0 }
+        let n = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
+            sh.poll_window(wait, mut into, mut scene, text)
+        }
+        now = Gpu.now()
+        app.now = now
+        let touched = n > 0
+        for i in 0..n {
+            let e = events.get(i)
+            if !sh.route_event(e, mut scene, mut app) { return 0 }
+        }
+        if scene.quit { return 0 }
+        let size = scene.vp()
+        app.w = size.w
+        app.h = size.h
+        app.calm = Desk.reduce_motion() != 0
+        scene.prefer(if app.calm { .Reduced } else { .Full })
+        let dt = ((now - last).to_f32() / 1000000000.0).min(0.05)
+        last = now
+        let moving = sim.step(app.q, dt, app.calm)
+        if Desk.window_visible() == 0 {
+            next = now + SECOND / 2
+            continue
+        }
+        if moving || touched {
+            if touched { scene.invalidate() }
+            let kind = scene.step_host(app, mut sh)
+            let veins = veins_on_screen(scene, app)
+            sim.place(veins.view_of(), room_of(scene, app))
+            let px = sh.pixel_size()
+            let scale = if px.w > 0 { px.w.to_f32() / app.w } else { 2.0 }
+            let _ = liquid.draw(mut sh, sim.look(veins.view_of(), app.calm), app.w, app.h, scale)
+            let shown: ui.engine.FrameKind = if kind is .Idle { .Paint } else { kind }
+            sh.encode(scene, shown)
+            let _ = sh.present(mut scene, shown, false)
+        }
+        next = if moving { now + if sim.is_slow() { 33000000 } else { 16400000 } } else { now + SECOND / 4 }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    if args.len() >= 2 && args[0] == "--shots" {
+        return provide { ui.WindowHost, ui.MacUnsafeHost, Gpu } { shots(args[1]) }
+    }
+    let code = provide { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Proc } { run() }
+    if code != 0 { std.sys.Stdio.eprintln("leech: this Mac could not open a Metal window (${code})") }
+    code
 }
