@@ -1,0 +1,479 @@
+namespace leech
+
+priv const DIR: str = "/support/Leech"
+
+priv fn put(name: str, text: str) needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(DIR)?
+        std.sys.write_text(std.path.join(DIR, name), text)?
+    } catch { std.sys.IoError { .. } => () }
+}
+
+priv fn text_of(name: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(std.path.join(DIR, name))? } catch {
+        std.sys.IoError { .. } => "<missing>"
+        std.Malformed { .. } => "<not text>"
+    }
+}
+
+priv fn has(name: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(std.path.join(DIR, name))? } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn names() -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = try { [e.name.clone() for e in std.sys.Fs.list(DIR)?] } catch { std.sys.IoError { .. } => [] }
+    found.sort()
+    found
+}
+
+priv fn named(name: str) -> Recipe {
+    Recipe { name: name.clone() }
+}
+
+priv fn preset_names(presets: Vec<Recipe>) -> Vec<str> {
+    [p.name.clone() for p in presets]
+}
+
+priv fn busy_queue() -> Queue {
+    let q = Queue.new(4)
+    let a = q.add("https://example.com/a", Recipe { name: "Edit-ready", kind: .Video, encode: .H264 }, .Queued)
+    let b = q.add("https://example.com/b", Recipe { name: "Audio", kind: .Audio, sound: .Wav }, .Looking)
+    let c = q.add("https://example.com/c", Recipe {}, .Queued)
+    q.described(a, "Big \"Buck\" Bunny \u{1F430}", "Blender", 596, "https://example.com/t.jpg")
+    q.go(b)
+    q.started(a)
+    q.progress(a, Progress { fraction: 0.25, done_bytes: 1000, total_bytes: 4000, speed: 512, eta_s: 6 }, "video")
+    q.started(c)
+    q.failed(c, Fault { kind: .SignIn, title: "Sign-in needed", hint: "Pick a browser to borrow cookies from.", detail: "ERROR: line one\nline two" })
+    q
+}
+
+priv fn import_error(text: str) -> str {
+    match presets_import(text) {
+        .Ok(_) => "ok"
+        .Err(e) => e
+    }
+}
+
+priv fn imported(text: str) -> Vec<Recipe> {
+    match presets_import(text) {
+        .Ok(v) => v
+        .Err(_) => []
+    }
+}
+
+test "an empty folder loads as defaults and writes nothing" {
+    provide { std.sys.MemFs } {
+        let s = load(DIR)
+        assert s == Saved {}
+        assert s.settings.lanes == 3
+        assert s.queue.next_id == 1
+        assert names().is_empty()
+    }
+}
+
+test "settings come back as saved, and the folder is made" {
+    provide { std.sys.MemFs } {
+        let s = Settings { folder: "/Users/x/Movies/Leech", lanes: 5, instant: true, sound: false, onboarded: true }
+        assert save_settings(DIR, s)
+        assert load(DIR).settings == s
+        assert names() == ["settings.json"]
+    }
+}
+
+test "presets come back as saved" {
+    provide { std.sys.MemFs } {
+        let presets: Vec<Recipe> = [Recipe { name: "Edit-ready", encode: .H264, constant_fps: true, cookies: .Arc }, Recipe { name: "Audio", kind: .Audio, sound: .Mp3, sound_kbps: 320 }]
+        assert save_presets(DIR, presets)
+        assert save_settings(DIR, Settings { preset: 1 })
+        let s = load(DIR)
+        assert s.presets == presets
+        assert s.settings.preset == 1
+    }
+}
+
+test "the queue comes back as saved, mid-download and all" {
+    provide { std.sys.MemFs } {
+        let q = busy_queue()
+        assert save_queue(DIR, q)
+        assert save_settings(DIR, Settings { lanes: 4 })
+        let back = load(DIR).queue
+        assert back == q
+        back.restore()
+        assert [j.stage for j in back.jobs] == [Stage.Queued, .Looking, .Failed]
+        assert back.is_eager(2)
+        assert back.add("n", Recipe {}, .Ready) == 4
+    }
+}
+
+test "history comes back as saved" {
+    provide { std.sys.MemFs } {
+        let history: Vec<Past> = []
+        remember(mut history, Past { title: "One", url: "u1", path: "/1.mp4", preset: "Edit-ready", when: 100, bytes: 5 }, 10)
+        remember(mut history, Past { title: "Tw\u{00F6}", url: "u2", path: "/2.wav", preset: "Audio", when: 200, bytes: 9 }, 10)
+        assert save_history(DIR, history)
+        assert load(DIR).history == history
+    }
+}
+
+test "saving twice replaces the file and leaves no temporary files" {
+    provide { std.sys.MemFs } {
+        assert save_settings(DIR, Settings { lanes: 2 })
+        assert save_settings(DIR, Settings { lanes: 7 })
+        assert save_queue(DIR, busy_queue())
+        assert save_queue(DIR, Queue.new(7))
+        assert save_presets(DIR, [named("A")])
+        assert save_history(DIR, [])
+        let s = load(DIR)
+        assert s.settings.lanes == 7
+        assert s.queue.jobs.is_empty()
+        assert names() == ["history.json", "presets.json", "queue.json", "settings.json"]
+    }
+}
+
+test "saving says no when the disk refuses" {
+    provide { std.sys.Fs.Empty } {
+        assert !save_settings(DIR, Settings {})
+        assert !save_presets(DIR, [named("A")])
+        assert !save_queue(DIR, Queue.new(1))
+        assert !save_history(DIR, [])
+        assert load(DIR) == Saved {}
+    }
+}
+
+test "saving says no when a file is in the way of the folder" {
+    provide { std.sys.MemFs } {
+        try { std.sys.write_text("/blocked", "a file")? } catch { std.sys.IoError { .. } => () }
+        assert !save_settings("/blocked/Leech", Settings {})
+        assert load("/blocked/Leech") == Saved {}
+    }
+}
+
+test "empty and blank files load as defaults without a copy" {
+    provide { std.sys.MemFs } {
+        put("settings.json", "")
+        put("presets.json", "  \n ")
+        put("queue.json", "")
+        put("history.json", "\n")
+        assert load(DIR) == Saved {}
+        assert names() == ["history.json", "presets.json", "queue.json", "settings.json"]
+    }
+}
+
+test "a corrupt file gives that part's default and is copied aside" {
+    provide { std.sys.MemFs } {
+        assert save_presets(DIR, [named("Keep me")])
+        put("settings.json", "{\"lanes\": 5, this is not json")
+        put("queue.json", "<html>oops</html>")
+        put("history.json", "nonsense")
+        let s = load(DIR)
+        assert s.settings == Settings {}
+        assert s.queue == Queue {}
+        assert s.history.is_empty()
+        assert preset_names(s.presets) == ["Keep me"]
+        assert text_of("settings.json.broken") == "{\"lanes\": 5, this is not json"
+        assert text_of("queue.json.broken") == "<html>oops</html>"
+        assert text_of("history.json.broken") == "nonsense"
+        assert !has("presets.json.broken")
+    }
+}
+
+test "a file cut short at any byte never traps and never loses the rest" {
+    provide { std.sys.MemFs } {
+        assert save_settings(DIR, Settings { lanes: 6, onboarded: true })
+        assert save_presets(DIR, [named("A"), named("B")])
+        assert save_queue(DIR, busy_queue())
+        let history: Vec<Past> = []
+        remember(mut history, Past { title: "One", when: 1 }, 10)
+        remember(mut history, Past { title: "Two", when: 2 }, 10)
+        assert save_history(DIR, history)
+        for name in ["settings.json", "presets.json", "queue.json", "history.json"] {
+            let whole = text_of(name)
+            let step = if whole.len() > 400 { 7u64 } else { 1u64 }
+            let cut = 0u64
+            while cut < whole.len() {
+                if whole.is_char_boundary(cut) {
+                    let head: view str = whole[0..cut]
+                    put(name, head)
+                    let s = load(DIR)
+                    assert s.settings.lanes >= 1 && s.settings.lanes <= MAX_LANES
+                    assert s.presets.len() <= 2
+                    assert s.queue.jobs.len() <= 3
+                    assert s.history.len() <= 2
+                    assert s.settings.preset == 0
+                    if name != "settings.json" { assert s.settings.onboarded }
+                    if name != "presets.json" { assert s.presets.len() == 2 }
+                    if name != "history.json" { assert s.history.len() == 2 }
+                    if name != "queue.json" { assert s.queue.jobs.len() == 3 }
+                }
+                cut += step
+            }
+            put(name, whole)
+        }
+        assert load(DIR).queue.jobs.len() == 3
+    }
+}
+
+test "bytes that are not text load as defaults and are copied aside" {
+    provide { std.sys.MemFs } {
+        try {
+            std.sys.Fs.make_dir_all(DIR)?
+            std.sys.Fs.write(std.path.join(DIR, "settings.json"), [255u8, 254u8, 0u8, 123u8])?
+        } catch { std.sys.IoError { .. } => () }
+        assert load(DIR).settings == Settings {}
+        assert has("settings.json.broken")
+    }
+}
+
+test "an unknown field is ignored and a missing one takes its default" {
+    provide { std.sys.MemFs } {
+        put("settings.json", "{\"lanes\": 8, \"theme\": {\"mode\": \"dark\", \"tints\": [1, 2]}, \"onboarded\": true}")
+        put("presets.json", "{\"leech_presets\": 9, \"made_by\": \"a later Leech\", \"presets\": [{\"name\": \"Future\", \"kind\": \"Audio\", \"upscale\": true}]}")
+        put("queue.json", "{\"jobs\": [{\"id\": 4, \"url\": \"u\", \"stage\": \"Paused\", \"priority\": 3, \"recipe\": {\"name\": \"R\", \"hologram\": 1}}], \"next_id\": 5, \"shelf\": []}")
+        put("history.json", "[{\"title\": \"Old\", \"when\": 7, \"stars\": 5}]")
+        let s = load(DIR)
+        assert s.settings == Settings { lanes: 8, onboarded: true }
+        assert s.presets == [Recipe { name: "Future", kind: .Audio }]
+        assert s.queue.jobs.len() == 1
+        assert s.queue.jobs[0] == Job { id: 4, url: "u", stage: .Paused, recipe: Recipe { name: "R" } }
+        assert s.queue.next_id == 5
+        assert s.queue.lanes == 8
+        assert s.queue.eager.is_empty()
+        assert s.history == [Past { title: "Old", when: 7 }]
+        assert names() == ["history.json", "presets.json", "queue.json", "settings.json"]
+    }
+}
+
+test "one entry from a later version costs only that entry, and the file is copied aside" {
+    provide { std.sys.MemFs } {
+        put("presets.json", "{\"presets\": [{\"name\": \"A\"}, {\"name\": \"B\", \"cookies\": \"Netscape\"}, {\"name\": \"C\"}]}")
+        put("queue.json", "{\"jobs\": [{\"id\": 1, \"stage\": \"Queued\"}, {\"id\": 2, \"stage\": \"Teleporting\"}, {\"id\": 3, \"stage\": \"Done\"}], \"next_id\": 4, \"lanes\": 2, \"eager\": [1]}")
+        put("history.json", "[{\"title\": \"A\"}, 17, {\"title\": \"C\", \"when\": \"yesterday\"}, {\"title\": \"D\"}]")
+        let s = load(DIR)
+        assert preset_names(s.presets) == ["A", "C"]
+        assert [j.id for j in s.queue.jobs] == [1, 3]
+        assert s.queue.next_id == 4
+        assert s.queue.eager == [1]
+        assert [p.title.clone() for p in s.history] == ["A", "D"]
+        assert has("presets.json.broken") && has("queue.json.broken") && has("history.json.broken")
+        s.queue.restore()
+        assert s.queue.eager.is_empty()
+    }
+}
+
+test "wild values in the files are pulled into range" {
+    provide { std.sys.MemFs } {
+        put("settings.json", "{\"lanes\": 4000, \"preset\": 12}")
+        put("presets.json", "[{\"name\": \"Only\", \"fragments\": 900}]")
+        put("queue.json", "{\"jobs\": [{\"id\": 1, \"recipe\": {\"fragments\": 0, \"retries\": 100000}}], \"lanes\": 99}")
+        let s = load(DIR)
+        assert s.settings.lanes == MAX_LANES
+        assert s.settings.preset == 0
+        assert s.presets[0].fragments == 64
+        assert s.queue.lanes == MAX_LANES
+        assert s.queue.jobs[0].recipe.fragments == 1
+        assert s.queue.jobs[0].recipe.retries == 100
+        put("settings.json", "{\"lanes\": 0}")
+        assert load(DIR).settings.lanes == 1
+    }
+}
+
+test "the chosen preset is kept only while it exists" {
+    provide { std.sys.MemFs } {
+        assert save_settings(DIR, Settings { preset: 2 })
+        assert save_presets(DIR, [named("A"), named("B")])
+        assert load(DIR).settings.preset == 0
+        assert save_presets(DIR, [named("A"), named("B"), named("C")])
+        assert load(DIR).settings.preset == 2
+    }
+}
+
+test "remember keeps the newest first and drops the oldest past the cap" {
+    let history: Vec<Past> = []
+    for i in 1..=5 {
+        remember(mut history, Past { title: "t${i}", when: i }, 3)
+    }
+    assert [p.when for p in history] == [5, 4, 3]
+    remember(mut history, Past { when: 6 }, 0)
+    assert history.is_empty()
+}
+
+test "adding a preset numbers a name that is taken" {
+    let presets: Vec<Recipe> = []
+    assert preset_add(mut presets, named("Edit-ready")) == 0
+    assert preset_add(mut presets, named("Edit-ready")) == 1
+    assert preset_add(mut presets, named("edit-READY")) == 2
+    assert preset_add(mut presets, named("Edit-ready 2")) == 3
+    assert preset_add(mut presets, named("  ")) == 4
+    assert preset_add(mut presets, named("1080")) == 5
+    assert preset_add(mut presets, named("1080")) == 6
+    assert preset_names(presets) == ["Edit-ready", "Edit-ready 2", "edit-READY 3", "Edit-ready 4", "Preset", "1080", "1080 2"]
+}
+
+test "renaming refuses an empty or taken name" {
+    let presets: Vec<Recipe> = [named("A"), named("B")]
+    assert !preset_rename(mut presets, 0, "")
+    assert !preset_rename(mut presets, 0, "   ")
+    assert !preset_rename(mut presets, 0, "b")
+    assert !preset_rename(mut presets, 5, "C")
+    assert preset_rename(mut presets, 0, "a")
+    assert preset_rename(mut presets, 1, "  Phone\n")
+    assert preset_names(presets) == ["a", "Phone"]
+}
+
+test "removing never takes the last preset" {
+    let presets: Vec<Recipe> = [named("A"), named("B")]
+    assert !preset_remove(mut presets, 2)
+    assert preset_remove(mut presets, 0)
+    assert !preset_remove(mut presets, 0)
+    assert preset_names(presets) == ["B"]
+    let none: Vec<Recipe> = []
+    assert !preset_remove(mut none, 0)
+}
+
+test "moving a preset reorders and clamps" {
+    let presets: Vec<Recipe> = [named("A"), named("B"), named("C"), named("D")]
+    preset_move(mut presets, 0, 2)
+    assert preset_names(presets) == ["B", "C", "A", "D"]
+    preset_move(mut presets, 3, 0)
+    assert preset_names(presets) == ["D", "B", "C", "A"]
+    preset_move(mut presets, 0, 99)
+    assert preset_names(presets) == ["B", "C", "A", "D"]
+    preset_move(mut presets, 9, 0)
+    preset_move(mut presets, 1, 1)
+    assert preset_names(presets) == ["B", "C", "A", "D"]
+}
+
+test "the choice follows its preset through every move and removal" {
+    for len in 1..6 {
+        for chosen in 0..len {
+            for from in 0..len + 1 {
+                for to in 0..len + 2 {
+                    let presets: Vec<Recipe> = [named("p${i}") for i in 0..len]
+                    preset_move(mut presets, from, to)
+                    let at = chosen_after_move(chosen, from, to, len)
+                    assert presets[at].name == "p${chosen}"
+                }
+            }
+            for removed in 0..len {
+                let presets: Vec<Recipe> = [named("p${i}") for i in 0..len]
+                if preset_remove(mut presets, removed) {
+                    let at = chosen_after_remove(chosen, removed, presets.len())
+                    assert at < presets.len()
+                    if removed != chosen { assert presets[at].name == "p${chosen}" }
+                }
+            }
+        }
+    }
+}
+
+test "exported presets import back the same" {
+    let presets: Vec<Recipe> = [Recipe { name: "Edit-ready", encode: .H264, constant_fps: true, max_height: 1080 }, Recipe { name: "ProRes \"proxy\"", encode: .ProResProxy, container: .Mov }, Recipe { name: "Clip", trim: true, from_s: 10, to_s: 25, extra: "--no-mtime" }]
+    let text = presets_export(presets)
+    assert text.starts_with("{\n")
+    assert text.contains("\n  \"presets\": [")
+    assert imported(text) == presets
+}
+
+test "import takes a bare list or a single preset too" {
+    assert preset_names(imported("[{\"name\": \"A\"}, {\"name\": \"B\"}]")) == ["A", "B"]
+    let one = imported("{\"name\": \"Solo\", \"kind\": \"Audio\"}")
+    assert one == [Recipe { name: "Solo", kind: .Audio }]
+}
+
+test "import skips damaged entries and makes names unique" {
+    let got = imported("{\"presets\": [{\"name\": \"A\"}, 5, {\"kind\": \"Audio\"}, {\"name\": \"A\"}, {\"name\": \"Z\", \"kind\": \"Hologram\"}, {\"name\": \"\"}]}")
+    assert preset_names(got) == ["A", "A 2", "Preset"]
+}
+
+test "import pulls wild values into range and keeps text on one line" {
+    let long = std.text.join(["x" for _ in 0..500], "")
+    let got = imported("[{\"name\": \" Fast\\n\\tone ${long}\", \"fragments\": 100000, \"retries\": 99999, \"max_height\": 1000000, \"max_fps\": 100000, \"sleep_s\": 999999, \"sound_kbps\": 99999, \"extra\": \"--a\\n--b\\u0000\"}, {\"name\": \"Zero\", \"fragments\": 0}]")
+    assert got.len() == 2
+    let r = got[0]
+    assert r.name.starts_with("Fast  one x")
+    assert r.name.len() == 60
+    assert r.fragments == 64
+    assert r.retries == 100
+    assert r.max_height == 8640
+    assert r.max_fps == 240
+    assert r.sleep_s == 3600
+    assert r.sound_kbps == 1024
+    assert r.extra == "--a --b"
+    assert got[1].fragments == 1
+}
+
+test "a long name is cut on a whole character" {
+    let name = std.text.join(["\u{00E9}" for _ in 0..40], "")
+    let r = recipe_tidy(Recipe { name })
+    assert r.name.len() == 60
+    assert r.name == std.text.join(["\u{00E9}" for _ in 0..30], "")
+}
+
+test "import stops at two hundred presets" {
+    let parts = ["{\"name\": \"P${i}\"}" for i in 0..260]
+    let got = imported("[${std.text.join(parts, ",")}]")
+    assert got.len() == MAX_PRESETS
+    assert got[199].name == "P199"
+}
+
+test "import refuses what is not a presets file, in plain words" {
+    assert import_error("") == "That file is empty."
+    assert import_error("  \n") == "That file is empty."
+    assert import_error("hello") == "That is not a presets file."
+    assert import_error("{\"presets\": [{\"name\": \"A\"}") == "That is not a presets file."
+    assert import_error("[]") == "No presets in that file."
+    assert import_error("{}") == "No presets in that file."
+    assert import_error("42") == "No presets in that file."
+    assert import_error("{\"presets\": 3}") == "That is not a presets file."
+    assert import_error("{\"lanes\": 3, \"onboarded\": true}") == "No presets in that file."
+    assert import_error("[{\"title\": \"a history entry\"}]") == "No presets in that file."
+    let big = std.text.join(["          " for _ in 0..420000], "")
+    assert import_error(big) == "That file is too big."
+}
+
+test "import never traps on mangled documents" (seed: u64) {
+    let good = presets_export([Recipe { name: "Edit-ready", encode: .H264 }, Recipe { name: "Audio \u{1F3B5}", kind: .Audio }])
+    let state = seed * 7919 + 1
+    for _ in 0..300 {
+        state = (state * 1103515245 + 12345) % 2147483648
+        let at = good.floor_char_boundary((state / 8) % good.len())
+        state = (state * 1103515245 + 12345) % 2147483648
+        let to = good.floor_char_boundary((state / 8) % good.len())
+        let junk = match state % 5 { 0 => "\"", 1 => "}", 2 => "[", 3 => "9e999", _ => "" }
+        let head: view str = good[0..at]
+        let tail: view str = good[to..good.len()]
+        let got = presets_import("${head}${junk}${tail}")
+        if got is .Ok(list) {
+            assert list.len() >= 1 && list.len() <= MAX_PRESETS
+            for r in list { assert !r.name.is_empty() && r.fragments >= 1 && r.fragments <= 64 }
+        }
+    }
+}
+
+test "everything round trips on the real disk, in a folder that did not exist" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("leech-store")?
+        let folder = std.path.join(tmp.path(), "Application Support/Leech")
+        let q = busy_queue()
+        let history: Vec<Past> = []
+        remember(mut history, Past { title: "One", url: "u", path: "/1.mp4", preset: "Edit-ready", when: 100, bytes: 5 }, 10)
+        let ok = save_settings(folder, Settings { lanes: 4, onboarded: true }) && save_presets(folder, [named("A"), named("B")]) && save_queue(folder, q) && save_history(folder, history)
+        let again = save_queue(folder, q)
+        let s = load(folder)
+        let listed: Vec<str> = try { [e.name.clone() for e in std.sys.Fs.list(folder)?] } catch { std.sys.IoError { .. } => [] }
+        try { std.sys.write_text(std.path.join(folder, "queue.json"), "{\"jobs\": [")? } catch { std.sys.IoError { .. } => () }
+        let hurt = load(folder)
+        let aside = try { std.sys.Fs.exists(std.path.join(folder, "queue.json.broken"))? } catch { std.sys.IoError { .. } => false }
+        std.r#test.TempDir.close(move tmp)?
+        assert ok && again
+        assert s.settings == Settings { lanes: 4, onboarded: true }
+        assert preset_names(s.presets) == ["A", "B"]
+        assert s.queue == q
+        assert s.history == history
+        assert listed == ["history.json", "presets.json", "queue.json", "settings.json"]
+        assert hurt.queue == Queue { lanes: 4 }
+        assert hurt.history == history
+        assert aside
+    }
+}
