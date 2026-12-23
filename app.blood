@@ -1,0 +1,313 @@
+/// The whole app as plain state: what is on screen, what a click does, and what the loop must do
+/// next. Nothing here touches the Mac, so a test drives it the same way the window does.
+namespace leech
+
+pub const SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1 }
+
+@derive(Copy, Eq, Show) pub enum Screen { Welcome, Main }
+@derive(Copy, Eq, Show) pub enum Sheet { None, Settings, History, Keys, Playlist }
+
+/// A change to one knob of a recipe.
+pub enum Knob {
+    Kind(Kind), Height(u64), Fps(u64), Codec(Codec), Container(Container), Hdr, Encode(Encode), ConstantFps
+    Sound(Sound), Kbps(u64), Normalize
+    Trim, From(str), To(str), SplitChapters
+    Subs(Subs), SubLangs(str), AutoSubs, SubFormat(SubFormat)
+    EmbedThumb, SaveThumb, Metadata, Chapters, Sponsor(Sponsor), Live
+    Folder(str), Template(str), Duplicates(Duplicate), PlainNames
+    Limit(u64), Proxy(str), Retries(u64), Cookies(Browser), Sleep(u64), Fragments(u64)
+    Extra(str)
+}
+
+/// A change to one of the app's own settings.
+pub enum Pref { Lanes(u64), Instant, Notify, Sound, Reveal, History, AutoUpdate, Folder(str) }
+
+/// Which folder a folder panel is choosing.
+@derive(Copy, Eq, Show) pub enum Place { Downloads, Recipe }
+
+/// Things only the loop can do, left for it by `press`.
+pub enum Todo {
+    Stop(u64)
+    Look(u64)
+    Reveal(str)
+    Open(str)
+    Copy(str)
+    PickFolder(Place)
+    SaveSettings
+    SavePresets
+    SaveQueue
+    SaveHistory
+    Cue(u64)
+    Quit
+}
+
+pub enum Msg {
+    Typed(str)
+    Submit
+    Paste
+    Pasted(str)
+    TakeClip
+    DropClip
+    Menu(str)
+    Preset(u64)
+    Select(u64)
+    Go(u64), GoAll
+    Pause(u64), Resume(u64), PauseAll, ResumeAll
+    Cancel(u64), Retry(u64), RetryFailed
+    Remove(u64), ClearDone
+    Up(u64), Down(u64)
+    Reveal(u64), OpenFile(u64), OpenPage(u64), CopyCommand(u64)
+    Tweak(u64), CloseTweak
+    Knob(Knob)
+    SavePreset, UpdatePreset
+    Pref(Pref)
+    Pick(Place)
+    Show(Sheet)
+    Back
+    Quit
+}
+
+pub struct App {
+    q: Queue
+    settings: Settings
+    presets: Vec<Recipe>
+    history: Vec<Past> = []
+    screen: Screen = .Main
+    sheet: Sheet = .None
+    /// The link bar.
+    url: str = ""
+    /// The recipe new links get: the chosen preset, with any tweaks.
+    draft: Recipe
+    /// The draft no longer matches its preset.
+    tweaked: bool = false
+    /// Is the options drawer open, and for which job. 0 means new links.
+    drawer: bool = false
+    target: u64 = 0
+    selected: u64 = 0
+    /// The dropdown that is open, by key. Empty means none.
+    menu: str = ""
+    /// A link on the clipboard that has been offered and not yet taken.
+    clip: str = ""
+    /// Text typed into the two trim fields, kept as typed until it parses.
+    from_text: str = ""
+    to_text: str = ""
+    /// A short message at the bottom, and when it goes.
+    toast: str = ""
+    toast_until: u64 = 0
+    todo: Vec<Todo> = []
+    // Set by the loop.
+    now: u64 = 0
+    w: f32 = 920.0
+    h: f32 = 640.0
+    calm: bool = false
+    image: ui.ImageId = ui.ImageId.none()
+    thumbs: Map<u64, ui.ImageId> = Map.new()
+}
+
+pub fn App.new(move settings: Settings, move list: Vec<Recipe>, move q: Queue) -> App {
+    let at = if settings.preset < list.len() { settings.preset } else { 0 }
+    let draft = if list.len() > 0 { list[at].clone() } else { Recipe {} }
+    App { q: move q, settings, presets: move list, draft: move draft }
+}
+
+/// Changes one knob.
+pub fn Recipe.turn(mut r: Recipe, k: Knob) {
+    match k {
+        .Kind(x) => r.kind = x
+        .Height(x) => r.max_height = x
+        .Fps(x) => r.max_fps = x
+        .Codec(x) => r.codec = x
+        .Container(x) => r.container = x
+        .Hdr => r.hdr = !r.hdr
+        .Encode(x) => r.encode = x
+        .ConstantFps => r.constant_fps = !r.constant_fps
+        .Sound(x) => r.sound = x
+        .Kbps(x) => r.sound_kbps = x
+        .Normalize => r.normalize = !r.normalize
+        .Trim => r.trim = !r.trim
+        .From(_) => {}
+        .To(_) => {}
+        .SplitChapters => r.split_chapters = !r.split_chapters
+        .Subs(x) => r.subs = x
+        .SubLangs(s) => r.sub_langs = s.clone()
+        .AutoSubs => r.auto_subs = !r.auto_subs
+        .SubFormat(x) => r.sub_format = x
+        .EmbedThumb => r.embed_thumbnail = !r.embed_thumbnail
+        .SaveThumb => r.save_thumbnail = !r.save_thumbnail
+        .Metadata => r.embed_metadata = !r.embed_metadata
+        .Chapters => r.embed_chapters = !r.embed_chapters
+        .Sponsor(x) => r.sponsor = x
+        .Live => r.live_from_start = !r.live_from_start
+        .Folder(s) => r.folder = s.clone()
+        .Template(s) => r.template = s.clone()
+        .Duplicates(x) => r.duplicates = x
+        .PlainNames => r.plain_names = !r.plain_names
+        .Limit(x) => r.limit_kbps = x
+        .Proxy(s) => r.proxy = s.clone()
+        .Retries(x) => r.retries = x
+        .Cookies(x) => r.cookies = x
+        .Sleep(x) => r.sleep_s = x
+        .Fragments(x) => r.fragments = x
+        .Extra(s) => r.extra = s.clone()
+    }
+}
+
+/// The recipe the drawer is showing.
+pub fn App.aimed(a: App) -> Recipe {
+    if a.target != 0 {
+        if a.q.find(a.target) is .Some(i) { return a.q.jobs[i].recipe.clone() }
+    }
+    a.draft.clone()
+}
+
+priv fn say(mut a: App, text: str) {
+    a.toast = text.clone()
+    a.toast_until = a.now + 3200000000
+}
+
+/// Adds every link in `text` to the queue. Returns how many.
+pub fn App.take_links(mut a: App, text: str) -> u64 {
+    let links = find_urls(text)
+    let fresh: u64 = 0
+    for link in links {
+        let known = a.q.jobs.any { j => j.url == link && !(j.stage is .Done | .Cancelled | .Failed) }
+        if known { continue }
+        let id = a.q.add(link, a.draft.clone(), .Looking)
+        if a.settings.instant { a.q.go(id) }
+        a.todo.push(.Look(id))
+        a.selected = id
+        fresh += 1
+    }
+    if fresh > 0 { a.todo.push(.SaveQueue); a.todo.push(.Cue(CUE_DROP)) }
+    fresh
+}
+
+priv fn turn(mut a: App, k: Knob) {
+    if k is .From(s) {
+        a.from_text = s.clone()
+    }
+    if k is .To(s) {
+        a.to_text = s.clone()
+    }
+    let from = parse_clock(a.from_text)
+    let to = parse_clock(a.to_text)
+    if a.target != 0 {
+        if a.q.find(a.target) is .Some(i) {
+            a.q.jobs[i].recipe.turn(k)
+            if from is .Some(s) { a.q.jobs[i].recipe.from_s = s }
+            if to is .Some(s) { a.q.jobs[i].recipe.to_s = s }
+            a.todo.push(.SaveQueue)
+            return
+        }
+    }
+    a.draft.turn(k)
+    if from is .Some(s) { a.draft.from_s = s }
+    if to is .Some(s) { a.draft.to_s = s }
+    a.tweaked = true
+}
+
+priv fn prefer(mut a: App, p: Pref) {
+    match p {
+        .Lanes(n) => { a.settings.lanes = std.num.clamp<u64>(n, 1, 12); a.q.set_lanes(a.settings.lanes) }
+        .Instant => a.settings.instant = !a.settings.instant
+        .Notify => a.settings.notify = !a.settings.notify
+        .Sound => a.settings.sound = !a.settings.sound
+        .Reveal => a.settings.reveal = !a.settings.reveal
+        .History => a.settings.keep_history = !a.settings.keep_history
+        .AutoUpdate => a.settings.auto_update = !a.settings.auto_update
+        .Folder(s) => a.settings.folder = s.clone()
+    }
+    a.todo.push(.SaveSettings)
+}
+
+priv fn act(mut a: App, what: Act) {
+    if what is .Stop { id } { a.todo.push(.Stop(id)) }
+}
+
+pub fn App.press(mut a: App, msg: Msg) {
+    match msg {
+        .Typed(s) => a.url = s.clone()
+        .Submit => {
+            let n = a.take_links(a.url.clone())
+            if n > 0 { a.url = "" } else if a.url.trim().len() > 0 { say(mut a, "That is not a link") }
+        }
+        .Paste => {}
+        .Pasted(s) => {
+            let n = a.take_links(s)
+            if n == 0 { say(mut a, "No link on the clipboard") }
+        }
+        .TakeClip => {
+            let link = a.clip.clone()
+            a.clip = ""
+            let _ = a.take_links(link)
+        }
+        .DropClip => a.clip = ""
+        .Menu(key) => a.menu = if a.menu == key { "" } else { key.clone() }
+        .Preset(i) => {
+            a.menu = ""
+            if i < a.presets.len() {
+                if a.target != 0 && a.drawer {
+                    if a.q.find(a.target) is .Some(at) { a.q.jobs[at].recipe = a.presets[i].clone(); a.todo.push(.SaveQueue) }
+                } else {
+                    a.draft = a.presets[i].clone()
+                    a.tweaked = false
+                    a.settings.preset = i
+                    a.todo.push(.SaveSettings)
+                }
+            }
+        }
+        .Select(id) => a.selected = id
+        .Go(id) => { a.q.go(id); a.todo.push(.SaveQueue) }
+        .GoAll => { a.q.go_all(); a.todo.push(.SaveQueue) }
+        .Pause(id) => { let what = a.q.pause(id); act(mut a, what); a.todo.push(.SaveQueue) }
+        .Resume(id) => { a.q.resume(id); a.todo.push(.SaveQueue) }
+        .PauseAll => {
+            let all = a.q.pause_all()
+            for what in all { act(mut a, what) }
+            a.todo.push(.SaveQueue)
+        }
+        .ResumeAll => { a.q.resume_all(); a.todo.push(.SaveQueue) }
+        .Cancel(id) => { let what = a.q.cancel(id); act(mut a, what); a.todo.push(.SaveQueue) }
+        .Retry(id) => { a.q.retry(id); a.todo.push(.SaveQueue) }
+        .RetryFailed => { let _ = a.q.retry_failed(); a.todo.push(.SaveQueue) }
+        .Remove(id) => {
+            let what = a.q.remove(id)
+            act(mut a, what)
+            if a.target == id { a.target = 0 }
+            a.todo.push(.SaveQueue)
+        }
+        .ClearDone => { let _ = a.q.clear_done(); a.todo.push(.SaveQueue) }
+        .Up(id) => { a.q.move_up(id); a.todo.push(.SaveQueue) }
+        .Down(id) => { a.q.move_down(id); a.todo.push(.SaveQueue) }
+        .Reveal(id) => if a.q.job(id) is .Some(j) { if j.path.len() > 0 { a.todo.push(.Reveal(j.path.clone())) } }
+        .OpenFile(id) => if a.q.job(id) is .Some(j) { if j.path.len() > 0 { a.todo.push(.Open(j.path.clone())) } }
+        .OpenPage(id) => if a.q.job(id) is .Some(j) { a.todo.push(.Open(j.url.clone())) }
+        .CopyCommand(_) => {}
+        .Tweak(id) => {
+            a.drawer = true
+            a.target = id
+            a.menu = ""
+            let r = a.aimed()
+            a.from_text = if r.from_s > 0 { clock(r.from_s) } else { "" }
+            a.to_text = if r.to_s > 0 { clock(r.to_s) } else { "" }
+        }
+        .CloseTweak => { a.drawer = false; a.menu = "" }
+        .Knob(k) => turn(mut a, k)
+        .SavePreset => {}
+        .UpdatePreset => {}
+        .Pref(p) => prefer(mut a, p)
+        .Pick(place) => a.todo.push(.PickFolder(place))
+        .Show(sheet) => { a.sheet = sheet; a.menu = "" }
+        .Back => {
+            if a.menu.len() > 0 { a.menu = "" }
+            else if !(a.sheet is .None) { a.sheet = .None }
+            else if a.drawer { a.drawer = false }
+            else { a.selected = 0 }
+        }
+        .Quit => a.todo.push(.Quit)
+    }
+}
+
+pub const CUE_DROP: u64 = 0
+pub const CUE_DONE: u64 = 1
+pub const CUE_FAIL: u64 = 2
