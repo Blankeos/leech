@@ -1,0 +1,102 @@
+/// Every choice a download can carry, and the app's own settings. Plain data: no drawing, no system calls.
+namespace leech
+
+@derive(Copy, Eq, Show, std.Json) pub enum Kind { Video, Audio }
+
+/// Which video codec to ask the site for.
+@derive(Copy, Eq, Show, std.Json) pub enum Codec { Any, H264, Hevc, Vp9, Av1 }
+
+@derive(Copy, Eq, Show, std.Json) pub enum Container { Auto, Mp4, Mov, Mkv, Webm }
+
+/// What ffmpeg does to the picture after the download. `Keep` never re-encodes.
+@derive(Copy, Eq, Show, std.Json) pub enum Encode { Keep, H264, Hevc, ProResProxy, ProRes422 }
+
+@derive(Copy, Eq, Show, std.Json) pub enum Sound { Best, M4a, Mp3, Wav, Flac, Opus }
+
+@derive(Copy, Eq, Show, std.Json) pub enum Subs { Off, Embed, Sidecar }
+
+@derive(Copy, Eq, Show, std.Json) pub enum SubFormat { Srt, Vtt, Ass }
+
+@derive(Copy, Eq, Show, std.Json) pub enum Sponsor { Off, Mark, Remove }
+
+@derive(Copy, Eq, Show, std.Json) pub enum Duplicate { Skip, Overwrite, Number }
+
+@derive(Copy, Eq, Show, std.Json) pub enum Browser { None, Safari, Chrome, Firefox, Arc, Brave, Edge, Vivaldi, Opera }
+
+/// One way of downloading. A preset is a named recipe; every job carries its own copy.
+@derive(Eq, Show, std.Json)
+pub struct Recipe {
+    name: str = "Custom"
+    kind: Kind = .Video
+
+    /// 0 means the best there is.
+    max_height: u64 = 0
+    max_fps: u64 = 0
+    codec: Codec = .Any
+    container: Container = .Auto
+    hdr: bool = false
+    encode: Encode = .Keep
+    /// Force a constant frame rate when re-encoding. Editors drift on variable ones.
+    constant_fps: bool = false
+
+    sound: Sound = .Best
+    /// 0 means the encoder's default.
+    sound_kbps: u64 = 0
+    normalize: bool = false
+
+    /// Only this part, in seconds. `to == 0` means to the end.
+    trim: bool = false
+    from_s: u64 = 0
+    to_s: u64 = 0
+    split_chapters: bool = false
+
+    subs: Subs = .Off
+    /// Comma-separated language codes, as yt-dlp takes them.
+    sub_langs: str = "en"
+    auto_subs: bool = false
+    sub_format: SubFormat = .Srt
+
+    embed_thumbnail: bool = false
+    save_thumbnail: bool = false
+    embed_metadata: bool = true
+    embed_chapters: bool = true
+    sponsor: Sponsor = .Off
+    live_from_start: bool = false
+
+    /// Empty means the app's download folder.
+    folder: str = ""
+    /// Friendly tokens such as `{title}`; see `template.blood`.
+    template: str = "{title}"
+    duplicates: Duplicate = .Number
+    plain_names: bool = false
+
+    /// 0 means no limit.
+    limit_kbps: u64 = 0
+    proxy: str = ""
+    retries: u64 = 10
+    cookies: Browser = .None
+    sleep_s: u64 = 0
+    /// Pieces of one video fetched at once.
+    fragments: u64 = 4
+
+    /// Raw yt-dlp arguments, added last.
+    extra: str = ""
+}
+
+/// What the app itself remembers.
+@derive(Eq, Show, std.Json)
+pub struct Settings {
+    folder: str = ""
+    /// Downloads running at once.
+    lanes: u64 = 3
+    /// Start as soon as a link is pasted, without the preview step.
+    instant: bool = false
+    notify: bool = true
+    sound: bool = true
+    reveal: bool = false
+    keep_history: bool = true
+    auto_update: bool = true
+    /// Index into the presets.
+    preset: u64 = 0
+    onboarded: bool = false
+}
