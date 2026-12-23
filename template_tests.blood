@@ -1,0 +1,119 @@
+namespace leech
+
+test "every token has a name in braces, a meaning and a sample" {
+    let all = tokens()
+    assert all.len() == 10
+    for t in all {
+        assert t.name.starts_with("{") && t.name.ends_with("}")
+        assert !t.means.is_empty()
+        assert !t.sample.is_empty()
+    }
+}
+
+test "the extension is not a token" {
+    for t in tokens() { assert t.name != "{ext}" }
+}
+
+test "a title becomes yt-dlp's title field with the extension" {
+    assert to_ytdlp("{title}") == "%(title|Untitled)s.%(ext)s"
+}
+
+test "an empty template means the title" {
+    assert to_ytdlp("") == to_ytdlp("{title}")
+    assert to_ytdlp("   ") == to_ytdlp("{title}")
+    assert preview("") == "Big Buck Bunny.mp4"
+}
+
+test "each token maps to a field with a fallback" {
+    assert to_ytdlp("{uploader}") == "%(uploader,channel,uploader_id|Unknown)s.%(ext)s"
+    assert to_ytdlp("{channel}") == "%(channel,uploader,uploader_id|Unknown)s.%(ext)s"
+    assert to_ytdlp("{date}") == "%(upload_date>%Y-%m-%d,release_date>%Y-%m-%d|undated)s.%(ext)s"
+    assert to_ytdlp("{id}") == "%(id)s.%(ext)s"
+    assert to_ytdlp("{height}") == "%(height&{}p|)s.%(ext)s"
+    assert to_ytdlp("{fps}") == "%(fps&{}fps|)s.%(ext)s"
+    assert to_ytdlp("{site}") == "%(extractor_key|site)s.%(ext)s"
+    assert to_ytdlp("{playlist}") == "%(playlist_title,playlist|)s.%(ext)s"
+    assert to_ytdlp("{index}") == "%(playlist_index|)02d.%(ext)s"
+}
+
+test "every listed token is understood by both the mapping and the preview" {
+    for t in tokens() {
+        assert !to_ytdlp(t.name).contains(t.name)
+        assert preview(t.name) == "${t.sample}.mp4"
+    }
+}
+
+test "words between tokens are kept" {
+    assert to_ytdlp("{date} - {title} [{id}]") == "%(upload_date>%Y-%m-%d,release_date>%Y-%m-%d|undated)s - %(title|Untitled)s [%(id)s].%(ext)s"
+}
+
+test "an unknown token stays as written" {
+    assert to_ytdlp("{nope} {title}") == "{nope} %(title|Untitled)s.%(ext)s"
+    assert preview("{nope} {title}") == "{nope} Big Buck Bunny.mp4"
+}
+
+test "a brace that never closes stays as written" {
+    assert to_ytdlp("{title") == "{title.%(ext)s"
+    assert to_ytdlp("a } b {") == "a } b {.%(ext)s"
+    assert to_ytdlp("{{title}") == "{%(title|Untitled)s.%(ext)s"
+}
+
+test "a percent sign is escaped so yt-dlp reads it as text" {
+    assert to_ytdlp("100% {title}") == "100%% %(title|Untitled)s.%(ext)s"
+    assert to_ytdlp("%(title)s") == "%%(title)s.%(ext)s"
+    assert to_ytdlp("{%}") == "{%%}.%(ext)s"
+    assert preview("100% {title}") == "100% Big Buck Bunny.mp4"
+}
+
+test "folders are allowed" {
+    assert to_ytdlp("{uploader}/{title}") == "%(uploader,channel,uploader_id|Unknown)s/%(title|Untitled)s.%(ext)s"
+    assert preview("{uploader}/{date} {title}") == "Blender/2008-05-30 Big Buck Bunny.mp4"
+}
+
+test "a template cannot climb out of the folder" {
+    assert to_ytdlp("/etc/{title}") == "etc/%(title|Untitled)s.%(ext)s"
+    assert to_ytdlp("../../{title}") == "%(title|Untitled)s.%(ext)s"
+    assert to_ytdlp("a/../b/./{id}") == "a/b/%(id)s.%(ext)s"
+    assert to_ytdlp("a/ .. /{id}") == "a/%(id)s.%(ext)s"
+    assert to_ytdlp("//a//{id}/") == "a/%(id)s.%(ext)s"
+    assert to_ytdlp("..") == to_ytdlp("{title}")
+    assert preview("../{title}") == "Big Buck Bunny.mp4"
+}
+
+test "a name with dots in it is not a climb" {
+    assert to_ytdlp("..{title}") == "..%(title|Untitled)s.%(ext)s"
+    assert to_ytdlp("a..b") == "a..b.%(ext)s"
+}
+
+test "line breaks never reach the file name" {
+    assert to_ytdlp("{title}\n{id}") == "%(title|Untitled)s%(id)s.%(ext)s"
+    assert !to_ytdlp("a\r\nb\tc").contains("\n")
+    assert to_ytdlp("a\r\nb\tc") == "abc.%(ext)s"
+}
+
+test "a typed extension token is dropped, not doubled" {
+    assert to_ytdlp("{title}.{ext}") == "%(title|Untitled)s.%(ext)s"
+}
+
+test "text that is not ASCII passes through" {
+    assert to_ytdlp("動画 {title} é") == "動画 %(title|Untitled)s é.%(ext)s"
+    assert preview("動画 {title}") == "動画 Big Buck Bunny.mp4"
+}
+
+test "the preview fills every token" {
+    assert preview("{index} {title} {height} {fps} ({site})") == "03 Big Buck Bunny 1080p 30fps (Youtube).mp4"
+    assert preview("{playlist}/{index} - {title}") == "Open Movies/03 - Big Buck Bunny.mp4"
+}
+
+test "playlist name and place are written in before yt-dlp sees the template" {
+    assert fill_playlist("{playlist}/{index} {title}", "Open Movies", 3) == "Open Movies/03 {title}"
+    assert fill_playlist("{index}", "x", 12) == "12"
+    assert fill_playlist("{index}", "x", 123) == "123"
+    assert fill_playlist("{title}", "x", 1) == "{title}"
+}
+
+test "a playlist name cannot add folders, tokens or fields" {
+    assert fill_playlist("{playlist}/{title}", "a/b {id}", 1) == "a-b (id)/{title}"
+    assert to_ytdlp(fill_playlist("{playlist}", "50% off/%(id)s", 1)) == "50%% off-%%(id)s.%(ext)s"
+    assert to_ytdlp(fill_playlist("{playlist}/{title}", "..", 1)) == to_ytdlp("{title}")
+}

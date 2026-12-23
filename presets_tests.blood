@@ -1,0 +1,92 @@
+namespace leech
+
+priv fn named(name: str) -> Recipe {
+    for r in presets() {
+        if r.name == name { return r.clone() }
+    }
+    Recipe { name: "missing" }
+}
+
+priv fn letters(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
+
+test "the built-in presets come in a fixed order" {
+    let names = [r.name.clone() for r in presets()]
+    assert names == ["Edit-ready", "Best quality", "ProRes proxy", "1080p MP4", "Small", "Audio WAV", "Audio MP3", "Audio M4A"]
+}
+
+test "no two presets are the same recipe" {
+    let all = presets()
+    for i in 0..all.len() {
+        for j in 0..i {
+            assert Recipe { name: "", ..all[i].clone() } != Recipe { name: "", ..all[j].clone() }
+        }
+    }
+}
+
+test "edit-ready asks for H.264 in MP4 at a constant rate and re-encodes the rest" {
+    let r = named("Edit-ready")
+    assert r.kind is .Video
+    assert r.max_height == 0
+    assert r.codec is .H264
+    assert r.container is .Mp4
+    assert r.encode is .H264
+    assert r.constant_fps
+}
+
+test "best quality changes nothing" {
+    assert Recipe { name: "Custom", ..named("Best quality") } == Recipe {}
+}
+
+test "the ProRes proxy is a 1080p MOV at a constant rate" {
+    let r = named("ProRes proxy")
+    assert r.encode is .ProResProxy
+    assert r.container is .Mov
+    assert r.max_height == 1080
+    assert r.constant_fps
+}
+
+test "the MP4 presets cap the height and never re-encode" {
+    let big = named("1080p MP4")
+    assert big.max_height == 1080 && big.codec is .H264 && big.container is .Mp4 && big.encode is .Keep
+    let small = named("Small")
+    assert small.max_height == 720 && small.codec is .H264 && small.container is .Mp4 && small.encode is .Keep
+}
+
+test "the audio presets pick their format" {
+    assert named("Audio WAV").kind is .Audio && named("Audio WAV").sound is .Wav
+    assert named("Audio MP3").kind is .Audio && named("Audio MP3").sound is .Mp3
+    assert named("Audio MP3").sound_kbps == 320
+    assert named("Audio M4A").kind is .Audio && named("Audio M4A").sound is .M4a
+}
+
+test "each preset has its own short summary" {
+    assert blurb(named("Edit-ready")) == "H.264 MP4 · best"
+    assert blurb(named("Best quality")) == "Original · best"
+    assert blurb(named("ProRes proxy")) == "ProRes proxy · 1080p"
+    assert blurb(named("1080p MP4")) == "H.264 MP4 · 1080p"
+    assert blurb(named("Small")) == "H.264 MP4 · 720p"
+    assert blurb(named("Audio WAV")) == "WAV audio"
+    assert blurb(named("Audio MP3")) == "MP3 audio · 320k"
+    assert blurb(named("Audio M4A")) == "M4A audio"
+}
+
+test "a summary names the container, the height and the extras" {
+    assert blurb(Recipe { container: .Mkv, max_height: 1440, subs: .Embed }) == "MKV · 1440p · subs"
+    assert blurb(Recipe { codec: .Av1, container: .Webm, max_fps: 30 }) == "AV1 WebM · best · 30fps"
+    assert blurb(Recipe { encode: .ProRes422, container: .Mov }) == "ProRes 422 · best"
+    assert blurb(Recipe { encode: .Hevc, hdr: true }) == "HEVC · best · HDR"
+    assert blurb(Recipe { trim: true }) == "Original · best · trim"
+    assert blurb(Recipe { kind: .Audio, normalize: true }) == "Best audio · leveled"
+    assert blurb(Recipe { kind: .Audio, sound: .Flac, sound_kbps: 320 }) == "FLAC audio"
+}
+
+test "a summary never outgrows a chip" {
+    let busy = Recipe { codec: .H264, container: .Webm, max_height: 2160, max_fps: 60, hdr: true, trim: true, subs: .Sidecar }
+    assert letters(blurb(busy)) <= 32
+    assert blurb(busy).starts_with("H.264 WebM · 2160p")
+    for r in presets() { assert letters(blurb(r)) <= 32 }
+}

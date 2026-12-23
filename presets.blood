@@ -1,0 +1,89 @@
+/// The ways of downloading that come with the app, and a few words that sum up any recipe.
+namespace leech
+
+/// The built-in presets, in the order the window shows them. The first is the default.
+pub fn presets() -> Vec<Recipe> {
+    [
+        Recipe { name: "Edit-ready", codec: .H264, container: .Mp4, encode: .H264, constant_fps: true }
+        Recipe { name: "Best quality" }
+        Recipe { name: "ProRes proxy", max_height: 1080, container: .Mov, encode: .ProResProxy, constant_fps: true }
+        Recipe { name: "1080p MP4", max_height: 1080, codec: .H264, container: .Mp4 }
+        Recipe { name: "Small", max_height: 720, codec: .H264, container: .Mp4 }
+        Recipe { name: "Audio WAV", kind: .Audio, sound: .Wav }
+        Recipe { name: "Audio MP3", kind: .Audio, sound: .Mp3, sound_kbps: 320 }
+        Recipe { name: "Audio M4A", kind: .Audio, sound: .M4a }
+    ]
+}
+
+priv fn codec_word(r: Recipe) -> str {
+    match r.encode {
+        .ProResProxy => return "ProRes proxy"
+        .ProRes422 => return "ProRes 422"
+        .H264 => return "H.264"
+        .Hevc => return "HEVC"
+        .Keep => {}
+    }
+    match r.codec {
+        .Any => ""
+        .H264 => "H.264"
+        .Hevc => "HEVC"
+        .Vp9 => "VP9"
+        .Av1 => "AV1"
+    }
+}
+
+priv fn container_word(r: Recipe) -> str {
+    if r.encode is .ProResProxy | .ProRes422 { return "" }
+    match r.container {
+        .Auto => ""
+        .Mp4 => "MP4"
+        .Mov => "MOV"
+        .Mkv => "MKV"
+        .Webm => "WebM"
+    }
+}
+
+priv fn sound_word(s: Sound) -> str {
+    match s {
+        .Best => "Best"
+        .M4a => "M4A"
+        .Mp3 => "MP3"
+        .Wav => "WAV"
+        .Flac => "FLAC"
+        .Opus => "Opus"
+    }
+}
+
+/// Adds a part to the summary unless that would make it too long for a chip.
+priv fn add(mut parts: Vec<str>, mut used: u64, part: str) {
+    if part.is_empty() { return }
+    let cost = part.len() + if parts.is_empty() { 0 } else { 3 }
+    if used + cost > 32 { return }
+    used += cost
+    parts.push(part.clone())
+}
+
+/// A few words that sum up a recipe, short enough for a chip: "H.264 MP4 · best".
+pub fn blurb(r: Recipe) -> str {
+    let parts: Vec<str> = []
+    let used: u64 = 0
+    if r.kind is .Audio {
+        add(mut parts, mut used, "${sound_word(r.sound)} audio")
+        if r.sound_kbps > 0 && !(r.sound is .Wav | .Flac) { add(mut parts, mut used, "${r.sound_kbps}k") }
+        if r.normalize { add(mut parts, mut used, "leveled") }
+    } else {
+        let codec = codec_word(r)
+        let container = container_word(r)
+        let head = if codec.is_empty() && container.is_empty() { "Original" }
+            else if codec.is_empty() { container }
+            else if container.is_empty() { codec }
+            else { "${codec} ${container}" }
+        add(mut parts, mut used, head)
+        add(mut parts, mut used, if r.max_height > 0 { "${r.max_height}p" } else { "best" })
+        if r.max_fps > 0 { add(mut parts, mut used, "${r.max_fps}fps") }
+        if r.hdr { add(mut parts, mut used, "HDR") }
+    }
+    if r.trim { add(mut parts, mut used, "trim") }
+    if !(r.subs is .Off) { add(mut parts, mut used, "subs") }
+    std.text.join(parts, " · ")
+}
