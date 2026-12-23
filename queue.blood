@@ -1,0 +1,419 @@
+/// The download queue's brain. It never starts a process: it decides, and the caller does.
+///
+/// Every action is safe for an id that is not there and for a job in the wrong stage: nothing
+/// changes and nothing traps.
+namespace leech
+
+/// The most downloads that may run at once.
+pub const MAX_LANES: u64 = 16
+
+/// Ids at or above this are taken for damage and given out again.
+priv const ID_CEILING: u64 = 4611686018427387904
+
+/// What the caller must do to a running process after a user action.
+@derive(Copy, Eq, Show)
+pub enum Act {
+    Nothing
+    /// End that job's process. Its partial file stays, so the job can resume.
+    Stop { id: u64 }
+}
+
+/// Every job, top of the list first, and how many may run together.
+@derive(Eq, Show, std.Json)
+pub struct Queue {
+    /// In the order the window shows them.
+    jobs: Vec<Job> = []
+    /// The id the next job gets. Ids start at 1 and are never reused.
+    next_id: u64 = 1
+    /// Downloads running at once, 1 to `MAX_LANES`.
+    lanes: u64 = 3
+    /// Jobs still `.Looking` that were asked to start as soon as they are known.
+    eager: Vec<u64> = []
+}
+
+/// The numbers the window shows about the whole queue.
+@derive(Copy, Eq, Show)
+pub struct Tally {
+    looking: u64 = 0
+    ready: u64 = 0
+    queued: u64 = 0
+    /// Downloading or converting.
+    active: u64 = 0
+    paused: u64 = 0
+    done: u64 = 0
+    failed: u64 = 0
+    cancelled: u64 = 0
+    /// Bytes a second, over every active job.
+    speed: u64 = 0
+    /// Seconds until the slowest active job ends.
+    left_s: u64 = 0
+    /// 0 to 1 over the jobs that are queued, running, paused or done. 0 when there are none.
+    fraction: f64 = 0.0
+}
+
+priv fn clamp_lanes(lanes: u64) -> u64 {
+    if lanes < 1 { 1 } else if lanes > MAX_LANES { MAX_LANES } else { lanes }
+}
+
+priv fn clamp_fraction(f: f64) -> f64 {
+    if f >= 1.0 { 1.0 } else if f > 0.0 { f } else { 0.0 }
+}
+
+priv fn is_running(stage: Stage) -> bool {
+    stage is .Downloading | .Converting
+}
+
+/// An empty queue that runs up to `lanes` downloads at once (kept within 1 to `MAX_LANES`).
+pub fn Queue.new(lanes: u64) -> Queue {
+    Queue { lanes: clamp_lanes(lanes) }
+}
+
+/// Where the job with this id sits in the list.
+pub fn Queue.find(q: Queue, id: u64) -> Option<u64> {
+    q.jobs.find_index { j => j.id == id }
+}
+
+/// A copy of the job with this id.
+pub fn Queue.job(q: Queue, id: u64) -> Option<Job> {
+    let .Some(i) = q.find(id) else { return .None }
+    .Some(q.jobs[i].clone())
+}
+
+/// The stage of the job with this id.
+pub fn Queue.stage_of(q: Queue, id: u64) -> Option<Stage> {
+    let .Some(i) = q.find(id) else { return .None }
+    .Some(q.jobs[i].stage)
+}
+
+/// How many jobs the queue holds.
+pub fn Queue.len(q: Queue) -> u64 {
+    q.jobs.len()
+}
+
+/// How many jobs are downloading or converting.
+pub fn Queue.running(q: Queue) -> u64 {
+    let n = 0u64
+    for j in q.jobs {
+        if is_running(j.stage) { n += 1 }
+    }
+    n
+}
+
+/// How many more jobs may start now.
+pub fn Queue.free_lanes(q: Queue) -> u64 {
+    let busy = q.running()
+    let lanes = clamp_lanes(q.lanes)
+    if busy >= lanes { 0 } else { lanes - busy }
+}
+
+/// Whether a `.Looking` job was asked to start as soon as it is known.
+pub fn Queue.is_eager(q: Queue, id: u64) -> bool {
+    q.eager.contains(id)
+}
+
+priv fn Queue.forget_eager(mut q: Queue, id: u64) {
+    if q.eager.contains(id) {
+        q.eager.retain { e => e != id }
+    }
+}
+
+/// Adds a job at the end and returns its id. `stage` is `.Looking`, `.Ready` or `.Queued`; any other counts as `.Ready`.
+pub fn Queue.add(mut q: Queue, url: str, recipe: Recipe, stage: Stage) -> u64 {
+    let id = if q.next_id < 1 { 1 } else { q.next_id }
+    let first = if stage is .Looking | .Ready | .Queued { stage } else { Stage.Ready }
+    q.jobs.push(Job { id, url: url.clone(), recipe: recipe.clone(), stage: first })
+    q.next_id = id + 1
+    id
+}
+
+/// The ids to start now, top first: the first `.Queued` jobs, one for each free lane. Start a process for each, then call `started`.
+pub fn Queue.due(q: Queue) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let free = q.free_lanes()
+    for j in q.jobs {
+        if out.len() >= free { break }
+        if j.stage is .Queued { out.push(j.id) }
+    }
+    out
+}
+
+/// Queued -> Downloading. Counts a try, clears the fault, speed and time left. Bytes and fraction stay, since the partial file resumes.
+pub fn Queue.started(mut q: Queue, id: u64) {
+    let .Some(i) = q.find(id) else { return }
+    if !(q.jobs[i].stage is .Queued) { return }
+    q.jobs[i].stage = .Downloading
+    q.jobs[i].tries += 1
+    q.jobs[i].fault = .None
+    q.jobs[i].doing = ""
+    q.jobs[i].progress.speed = 0
+    q.jobs[i].progress.eta_s = 0
+}
+
+/// Downloading or Converting: takes the new numbers and the word for what is happening. The fraction is kept within 0 to 1.
+pub fn Queue.progress(mut q: Queue, id: u64, p: Progress, doing: str) {
+    let .Some(i) = q.find(id) else { return }
+    if !is_running(q.jobs[i].stage) { return }
+    q.jobs[i].progress = Progress { fraction: clamp_fraction(p.fraction), ..p }
+    q.jobs[i].doing = doing.clone()
+}
+
+/// Downloading -> Converting. The fraction starts again at 0 for the conversion.
+pub fn Queue.converting(mut q: Queue, id: u64) {
+    let .Some(i) = q.find(id) else { return }
+    if !(q.jobs[i].stage is .Downloading) { return }
+    q.jobs[i].stage = .Converting
+    q.jobs[i].progress.fraction = 0.0
+    q.jobs[i].progress.speed = 0
+    q.jobs[i].progress.eta_s = 0
+    q.jobs[i].doing = "converting"
+}
+
+/// Downloading, Converting or Paused -> Done, with the finished file. Paused counts because a process may end just as it is told to stop.
+pub fn Queue.finished(mut q: Queue, id: u64, path: str) {
+    let .Some(i) = q.find(id) else { return }
+    if !(q.jobs[i].stage is .Downloading | .Converting | .Paused) { return }
+    q.jobs[i].stage = .Done
+    q.jobs[i].path = path.clone()
+    q.jobs[i].progress.fraction = 1.0
+    q.jobs[i].progress.speed = 0
+    q.jobs[i].progress.eta_s = 0
+    q.jobs[i].fault = .None
+    q.jobs[i].doing = ""
+}
+
+/// Looking, Downloading or Converting -> Failed, with the reason. A paused or cancelled job ignores it, so a stopped process may report its exit freely.
+pub fn Queue.failed(mut q: Queue, id: u64, fault: Fault) {
+    let .Some(i) = q.find(id) else { return }
+    if !(q.jobs[i].stage is .Looking | .Downloading | .Converting) { return }
+    q.jobs[i].stage = .Failed
+    q.jobs[i].fault = .Some(fault.clone())
+    q.jobs[i].progress.speed = 0
+    q.jobs[i].progress.eta_s = 0
+    q.jobs[i].doing = ""
+    q.forget_eager(id)
+}
+
+/// What the link is has arrived. Looking -> Ready, or -> Queued if `go` was already asked. Any other stage only takes the details.
+pub fn Queue.described(mut q: Queue, id: u64, title: str, uploader: str, duration_s: u64, thumb: str) {
+    let .Some(i) = q.find(id) else { return }
+    q.jobs[i].title = title.clone()
+    q.jobs[i].uploader = uploader.clone()
+    q.jobs[i].duration_s = duration_s
+    q.jobs[i].thumb = thumb.clone()
+    if q.jobs[i].stage is .Looking {
+        q.jobs[i].stage = if q.is_eager(id) { Stage.Queued } else { Stage.Ready }
+        q.forget_eager(id)
+    }
+}
+
+/// Ready -> Queued. A Looking job is remembered and queues itself once it is known.
+pub fn Queue.go(mut q: Queue, id: u64) {
+    let .Some(i) = q.find(id) else { return }
+    if q.jobs[i].stage is .Ready {
+        q.jobs[i].stage = .Queued
+    } else if q.jobs[i].stage is .Looking && !q.is_eager(id) {
+        q.eager.push(id)
+    }
+}
+
+/// `go` for every Ready and Looking job.
+pub fn Queue.go_all(mut q: Queue) {
+    let ids = [j.id for j in q.jobs if j.stage is .Ready | .Looking]
+    for id in ids { q.go(id) }
+}
+
+/// Downloading or Converting -> Paused, and the caller stops the process. Queued -> Paused. A stopped conversion starts its bar again.
+pub fn Queue.pause(mut q: Queue, id: u64) -> Act {
+    let .Some(i) = q.find(id) else { return .Nothing }
+    let stage = q.jobs[i].stage
+    if stage is .Queued {
+        q.jobs[i].stage = .Paused
+        return .Nothing
+    }
+    if !is_running(stage) { return .Nothing }
+    q.jobs[i].stage = .Paused
+    q.jobs[i].progress.speed = 0
+    q.jobs[i].progress.eta_s = 0
+    q.jobs[i].doing = ""
+    if stage is .Converting { q.jobs[i].progress = Progress {} }
+    .Stop { id }
+}
+
+/// Paused -> Queued, in the same place in the list.
+pub fn Queue.resume(mut q: Queue, id: u64) {
+    let .Some(i) = q.find(id) else { return }
+    if q.jobs[i].stage is .Paused { q.jobs[i].stage = .Queued }
+}
+
+/// `pause` for every queued and running job. Returns one `.Stop` for each process to end.
+pub fn Queue.pause_all(mut q: Queue) -> Vec<Act> {
+    let ids = [j.id for j in q.jobs if j.stage is .Queued | .Downloading | .Converting]
+    let acts: Vec<Act> = []
+    for id in ids {
+        let act = q.pause(id)
+        if act is .Stop { .. } { acts.push(act) }
+    }
+    acts
+}
+
+/// `resume` for every paused job.
+pub fn Queue.resume_all(mut q: Queue) {
+    for j in mut q.jobs {
+        if j.stage is .Paused { j.stage = .Queued }
+    }
+}
+
+/// Any unfinished job (Looking, Ready, Queued, Downloading, Converting, Paused) -> Cancelled. `.Stop` if a process may be running for it, the look-up included.
+pub fn Queue.cancel(mut q: Queue, id: u64) -> Act {
+    let .Some(i) = q.find(id) else { return .Nothing }
+    let stage = q.jobs[i].stage
+    if stage is .Done | .Failed | .Cancelled { return .Nothing }
+    q.jobs[i].stage = .Cancelled
+    q.jobs[i].progress.speed = 0
+    q.jobs[i].progress.eta_s = 0
+    q.jobs[i].doing = ""
+    q.forget_eager(id)
+    if is_running(stage) || stage is .Looking { .Stop { id } } else { .Nothing }
+}
+
+/// Failed or Cancelled -> Queued, at the same place, with the fault cleared.
+pub fn Queue.retry(mut q: Queue, id: u64) {
+    let .Some(i) = q.find(id) else { return }
+    if !(q.jobs[i].stage is .Failed | .Cancelled) { return }
+    q.jobs[i].stage = .Queued
+    q.jobs[i].fault = .None
+}
+
+/// `retry` for every Failed job. Returns how many.
+pub fn Queue.retry_failed(mut q: Queue) -> u64 {
+    let n = 0u64
+    for j in mut q.jobs {
+        if j.stage is .Failed {
+            j.stage = .Queued
+            j.fault = .None
+            n += 1
+        }
+    }
+    n
+}
+
+/// Takes the job off the list, whatever its stage. `.Stop` if a process may be running for it, the look-up included.
+pub fn Queue.remove(mut q: Queue, id: u64) -> Act {
+    let .Some(i) = q.find(id) else { return .Nothing }
+    let stage = q.jobs[i].stage
+    let _ = q.jobs.try_remove(i)
+    q.forget_eager(id)
+    if is_running(stage) || stage is .Looking { .Stop { id } } else { .Nothing }
+}
+
+/// Takes every Done and Cancelled job off the list. Returns how many.
+pub fn Queue.clear_done(mut q: Queue) -> u64 {
+    let before = q.jobs.len()
+    q.jobs.retain { j => !(j.stage is .Done | .Cancelled) }
+    before - q.jobs.len()
+}
+
+/// Moves the job so it sits at `index` in the list. An index past the end means last.
+pub fn Queue.move_to(mut q: Queue, id: u64, index: u64) {
+    let .Some(from) = q.find(id) else { return }
+    let last = q.jobs.len() - 1
+    let to = if index > last { last } else { index }
+    if to == from { return }
+    let .Some(job) = q.jobs.try_remove(from) else { return }
+    try { q.jobs.insert(to, move job)? } catch { std.NotFound { .. } => () }
+}
+
+/// One place towards the top.
+pub fn Queue.move_up(mut q: Queue, id: u64) {
+    let .Some(i) = q.find(id) else { return }
+    if i > 0 { q.move_to(id, i - 1) }
+}
+
+/// One place towards the bottom.
+pub fn Queue.move_down(mut q: Queue, id: u64) {
+    let .Some(i) = q.find(id) else { return }
+    q.move_to(id, i + 1)
+}
+
+/// To the top, so it is the next to start.
+pub fn Queue.move_top(mut q: Queue, id: u64) {
+    q.move_to(id, 0)
+}
+
+/// How many may download at once, kept within 1 to `MAX_LANES`. Lowering it never stops a running job: they finish and fewer start.
+pub fn Queue.set_lanes(mut q: Queue, lanes: u64) {
+    q.lanes = clamp_lanes(lanes)
+}
+
+/// Counts by stage, total speed, time left and overall progress.
+pub fn Queue.tally(q: Queue) -> Tally {
+    let t = Tally {}
+    let sum = 0.0
+    let counted = 0u64
+    for j in q.jobs {
+        match j.stage {
+            .Looking => { t.looking += 1 }
+            .Ready => { t.ready += 1 }
+            .Queued => { t.queued += 1 }
+            .Downloading | .Converting => {
+                t.active += 1
+                t.speed = add_capped(t.speed, j.progress.speed)
+                if j.progress.eta_s > t.left_s { t.left_s = j.progress.eta_s }
+            }
+            .Paused => { t.paused += 1 }
+            .Done => { t.done += 1 }
+            .Failed => { t.failed += 1 }
+            .Cancelled => { t.cancelled += 1 }
+        }
+        if j.stage is .Queued | .Downloading | .Converting | .Paused | .Done {
+            counted += 1
+            sum += if j.stage is .Done { 1.0 } else if j.stage is .Queued { 0.0 } else { clamp_fraction(j.progress.fraction) }
+        }
+    }
+    if counted > 0 { t.fraction = clamp_fraction(sum / counted.to_f64()) }
+    t
+}
+
+priv fn add_capped(a: u64, b: u64) -> u64 {
+    let room = 18446744073709551615u64 - a
+    if b > room { 18446744073709551615u64 } else { a + b }
+}
+
+/// Nothing is queued or running.
+pub fn Queue.is_idle(q: Queue) -> bool {
+    for j in q.jobs {
+        if j.stage is .Queued | .Downloading | .Converting { return false }
+    }
+    true
+}
+
+/// Call once after loading from disk at launch. Quitting interrupted the running jobs: Downloading -> Queued (resumes from its partial file), Converting -> Queued with the bar at 0, Looking stays Looking so the app looks again. Also repairs what a damaged file could hold: lanes, repeated ids and the next id.
+pub fn Queue.restore(mut q: Queue) {
+    q.lanes = clamp_lanes(q.lanes)
+    let top = 0u64
+    for j in q.jobs {
+        if j.id > top && j.id < ID_CEILING { top = j.id }
+    }
+    let seen: Set<u64> = Set.new()
+    for j in mut q.jobs {
+        if j.id == 0 || j.id >= ID_CEILING || seen.contains(j.id) {
+            top += 1
+            j.id = top
+        }
+        let _ = seen.insert(j.id)
+        if j.stage is .Converting { j.progress = Progress {} }
+        if is_running(j.stage) {
+            j.stage = .Queued
+            j.doing = ""
+        }
+        j.progress.fraction = clamp_fraction(j.progress.fraction)
+        j.progress.speed = 0
+        j.progress.eta_s = 0
+    }
+    if q.next_id <= top || q.next_id >= ID_CEILING { q.next_id = top + 1 }
+    let keep: Vec<u64> = []
+    for id in q.eager {
+        if q.stage_of(id) == .Some(Stage.Looking) && !keep.contains(id) { keep.push(id) }
+    }
+    q.eager = keep
+}

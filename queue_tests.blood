@@ -1,0 +1,610 @@
+namespace leech
+
+priv fn queue_of(lanes: u64, stages: Vec<Stage>) -> Queue {
+    let q = Queue.new(lanes)
+    for s in stages {
+        let _ = q.add("https://example.com/v", Recipe {}, .Queued)
+    }
+    for i in 0..stages.len() {
+        q.jobs[i].stage = stages[i]
+    }
+    q
+}
+
+priv fn stages(q: Queue) -> Vec<Stage> {
+    [j.stage for j in q.jobs]
+}
+
+priv fn ids(q: Queue) -> Vec<u64> {
+    [j.id for j in q.jobs]
+}
+
+priv fn start_due(mut q: Queue) -> u64 {
+    let due = q.due()
+    for id in due { q.started(id) }
+    due.len()
+}
+
+priv fn stage(q: Queue, id: u64) -> Stage {
+    q.stage_of(id) ?? Stage.Cancelled
+}
+
+test "a new queue is empty, idle, and has at least one lane" {
+    let q = Queue.new(0)
+    assert q.lanes == 1
+    assert Queue.new(99).lanes == MAX_LANES
+    assert q.len() == 0
+    assert q.is_idle()
+    assert q.due().is_empty()
+    assert q.tally() == Tally {}
+}
+
+test "add puts jobs at the end with ids from 1 that are never reused" {
+    let q = Queue.new(2)
+    assert q.add("a", Recipe {}, .Looking) == 1
+    assert q.add("b", Recipe { name: "Audio" }, .Ready) == 2
+    assert q.add("c", Recipe {}, .Queued) == 3
+    assert stages(q) == [Stage.Looking, .Ready, .Queued]
+    assert q.jobs[1].url == "b"
+    assert q.jobs[1].recipe.name == "Audio"
+    let _ = q.remove(3)
+    assert q.add("d", Recipe {}, .Queued) == 4
+    assert ids(q) == [1, 2, 4]
+}
+
+test "add treats a stage it cannot start in as ready" {
+    let q = Queue.new(2)
+    let id = q.add("a", Recipe {}, .Done)
+    assert stage(q, id) is .Ready
+}
+
+test "find and the readers answer none for an unknown id" {
+    let q = queue_of(2, [.Queued, .Ready])
+    assert q.find(2) == .Some(1)
+    assert q.find(9) is .None
+    assert q.job(9) is .None
+    assert q.stage_of(9) is .None
+    assert (q.job(2) ?? Job {}).stage is .Ready
+}
+
+test "due gives the first queued jobs, one for each free lane" {
+    let q = queue_of(2, [.Ready, .Queued, .Paused, .Queued, .Queued])
+    assert q.due() == [2, 4]
+    q.started(2)
+    assert q.due() == [4]
+    q.started(4)
+    assert q.due().is_empty()
+    assert q.running() == 2
+    assert q.free_lanes() == 0
+}
+
+test "converting jobs hold their lane" {
+    let q = queue_of(1, [.Converting, .Queued])
+    assert q.due().is_empty()
+    q.finished(1, "/f.mp4")
+    assert q.due() == [2]
+}
+
+test "started counts a try, clears the fault and keeps the bytes already fetched" {
+    let q = queue_of(1, [.Failed])
+    q.jobs[0].fault = .Some(Fault { kind: .Network, title: "No connection" })
+    q.jobs[0].progress = Progress { fraction: 0.4, done_bytes: 400, total_bytes: 1000, speed: 9, eta_s: 9 }
+    q.jobs[0].tries = 1
+    q.started(1)
+    assert stage(q, 1) is .Failed
+    q.retry(1)
+    q.started(1)
+    let j = q.jobs[0]
+    assert j.stage is .Downloading
+    assert j.tries == 2
+    assert j.fault is .None
+    assert j.progress == Progress { fraction: 0.4, done_bytes: 400, total_bytes: 1000 }
+}
+
+test "started only moves a queued job" {
+    let q = queue_of(4, [.Ready, .Paused, .Done, .Looking])
+    for id in 1..=4 { q.started(id) }
+    assert stages(q) == [Stage.Ready, .Paused, .Done, .Looking]
+    assert q.jobs[0].tries == 0
+}
+
+test "progress lands on a running job only, and stays within 0 to 1" {
+    let q = queue_of(2, [.Downloading, .Queued])
+    q.progress(1, Progress { fraction: 1.7, speed: 50, eta_s: 3 }, "video")
+    q.progress(2, Progress { fraction: 0.5 }, "video")
+    assert q.jobs[0].progress.fraction == 1.0
+    assert q.jobs[0].progress.speed == 50
+    assert q.jobs[0].doing == "video"
+    assert q.jobs[1].progress == Progress {}
+    q.progress(1, Progress { fraction: 0.0 - 2.0 }, "audio")
+    assert q.jobs[0].progress.fraction == 0.0
+    let zero = 0.0
+    q.progress(1, Progress { fraction: zero / zero }, "audio")
+    assert q.jobs[0].progress.fraction == 0.0
+}
+
+test "converting starts the bar again and says so" {
+    let q = queue_of(2, [.Downloading, .Queued])
+    q.progress(1, Progress { fraction: 1.0, speed: 5, eta_s: 1, done_bytes: 10, total_bytes: 10 }, "video")
+    q.converting(1)
+    q.converting(2)
+    assert stages(q) == [Stage.Converting, .Queued]
+    assert q.jobs[0].progress == Progress { done_bytes: 10, total_bytes: 10 }
+    assert q.jobs[0].doing == "converting"
+}
+
+test "finished marks the file done and full" {
+    let q = queue_of(3, [.Downloading, .Converting, .Queued])
+    q.finished(1, "/a.mp4")
+    q.finished(2, "/b.mov")
+    q.finished(3, "/c.mp4")
+    assert stages(q) == [Stage.Done, .Done, .Queued]
+    assert q.jobs[0].path == "/a.mp4"
+    assert q.jobs[1].progress.fraction == 1.0
+    assert q.jobs[2].path == ""
+}
+
+test "a process that ends just as it is paused still counts as done" {
+    let q = queue_of(1, [.Downloading])
+    assert q.pause(1) == Act.Stop { id: 1 }
+    q.finished(1, "/a.mp4")
+    assert stage(q, 1) is .Done
+}
+
+test "failed keeps the reason, and a stopped job ignores a late failure" {
+    let q = queue_of(4, [.Downloading, .Looking, .Paused, .Cancelled])
+    let fault = Fault { kind: .Gone, title: "Video gone", hint: "It was removed." }
+    for id in 1..=4 { q.failed(id, fault) }
+    assert stages(q) == [Stage.Failed, .Failed, .Paused, .Cancelled]
+    assert q.jobs[0].fault == .Some(fault.clone())
+    assert q.jobs[2].fault is .None
+}
+
+test "described makes a looking job ready" {
+    let q = Queue.new(2)
+    let id = q.add("u", Recipe {}, .Looking)
+    q.described(id, "Big Buck Bunny", "Blender", 596, "https://example.com/t.jpg")
+    let j = q.jobs[0]
+    assert j.stage is .Ready
+    assert j.title == "Big Buck Bunny"
+    assert j.uploader == "Blender"
+    assert j.duration_s == 596
+    assert j.thumb == "https://example.com/t.jpg"
+}
+
+test "go on a looking job queues it the moment it is known" {
+    let q = Queue.new(2)
+    let id = q.add("u", Recipe {}, .Looking)
+    q.go(id)
+    q.go(id)
+    assert stage(q, id) is .Looking
+    assert q.is_eager(id)
+    assert q.due().is_empty()
+    q.described(id, "T", "U", 1, "")
+    assert stage(q, id) is .Queued
+    assert !q.is_eager(id)
+    assert q.eager.is_empty()
+}
+
+test "described fills in the details of a job that is already past looking" {
+    let q = queue_of(1, [.Downloading])
+    q.described(1, "Late", "", 0, "")
+    assert q.jobs[0].title == "Late"
+    assert stage(q, 1) is .Downloading
+}
+
+test "go queues a ready job and nothing else" {
+    let q = queue_of(1, [.Ready, .Paused, .Failed, .Done])
+    for id in 1..=4 { q.go(id) }
+    assert stages(q) == [Stage.Queued, .Paused, .Failed, .Done]
+}
+
+test "go all queues what is ready and marks what is still looking" {
+    let q = queue_of(1, [.Ready, .Looking, .Paused, .Ready])
+    q.go_all()
+    assert stages(q) == [Stage.Queued, .Looking, .Paused, .Queued]
+    assert q.is_eager(2)
+}
+
+test "pause stops a running job and holds a queued one" {
+    let q = queue_of(3, [.Downloading, .Converting, .Queued, .Ready, .Done])
+    q.progress(1, Progress { fraction: 0.5, done_bytes: 5, total_bytes: 10, speed: 3, eta_s: 2 }, "video")
+    q.progress(2, Progress { fraction: 0.5 }, "converting")
+    assert q.pause(1) == Act.Stop { id: 1 }
+    assert q.pause(2) == Act.Stop { id: 2 }
+    assert q.pause(3) == Act.Nothing
+    assert q.pause(4) == Act.Nothing
+    assert q.pause(5) == Act.Nothing
+    assert stages(q) == [Stage.Paused, .Paused, .Paused, .Ready, .Done]
+    assert q.jobs[0].progress == Progress { fraction: 0.5, done_bytes: 5, total_bytes: 10 }
+    assert q.jobs[1].progress == Progress {}
+}
+
+test "resume queues a paused job where it was" {
+    let q = queue_of(1, [.Queued, .Paused, .Queued])
+    q.resume(2)
+    q.resume(1)
+    assert stages(q) == [Stage.Queued, .Queued, .Queued]
+    assert ids(q) == [1, 2, 3]
+    assert q.due() == [1]
+}
+
+test "pause all stops every process and resume all brings them back" {
+    let q = queue_of(2, [.Downloading, .Queued, .Converting, .Ready, .Failed])
+    let acts = q.pause_all()
+    assert acts == [Act.Stop { id: 1 }, .Stop { id: 3 }]
+    assert stages(q) == [Stage.Paused, .Paused, .Paused, .Ready, .Failed]
+    assert q.is_idle()
+    q.resume_all()
+    assert stages(q) == [Stage.Queued, .Queued, .Queued, .Ready, .Failed]
+    assert q.due() == [1, 2]
+}
+
+test "cancel ends anything unfinished and leaves the rest alone" {
+    let q = queue_of(3, [.Looking, .Ready, .Queued, .Downloading, .Converting, .Paused, .Done, .Failed, .Cancelled])
+    q.go(1)
+    let acts = [q.cancel(id) for id in 1..=9]
+    assert acts == [Act.Stop { id: 1 }, .Nothing, .Nothing, .Stop { id: 4 }, .Stop { id: 5 }, .Nothing, .Nothing, .Nothing, .Nothing]
+    assert stages(q) == [Stage.Cancelled, .Cancelled, .Cancelled, .Cancelled, .Cancelled, .Cancelled, .Done, .Failed, .Cancelled]
+    assert q.eager.is_empty()
+}
+
+test "retry queues a failed or cancelled job with a clean slate" {
+    let q = queue_of(1, [.Failed, .Cancelled, .Done, .Paused])
+    q.jobs[0].fault = .Some(Fault { kind: .Busy })
+    for id in 1..=4 { q.retry(id) }
+    assert stages(q) == [Stage.Queued, .Queued, .Done, .Paused]
+    assert q.jobs[0].fault is .None
+}
+
+test "retry failed leaves cancelled jobs alone and says how many" {
+    let q = queue_of(1, [.Failed, .Cancelled, .Failed, .Done])
+    q.jobs[2].fault = .Some(Fault { kind: .Busy })
+    assert q.retry_failed() == 2
+    assert stages(q) == [Stage.Queued, .Cancelled, .Queued, .Done]
+    assert q.jobs[2].fault is .None
+    assert q.retry_failed() == 0
+}
+
+test "remove takes a job off the list and stops its process" {
+    let q = queue_of(2, [.Downloading, .Done, .Looking, .Queued])
+    q.go(3)
+    assert q.remove(1) == Act.Stop { id: 1 }
+    assert q.remove(2) == Act.Nothing
+    assert q.remove(3) == Act.Stop { id: 3 }
+    assert q.remove(4) == Act.Nothing
+    assert q.remove(4) == Act.Nothing
+    assert q.len() == 0
+    assert q.eager.is_empty()
+}
+
+test "clear done removes finished and cancelled jobs only" {
+    let q = queue_of(2, [.Done, .Queued, .Cancelled, .Failed, .Done])
+    assert q.clear_done() == 3
+    assert ids(q) == [2, 4]
+    assert q.clear_done() == 0
+}
+
+test "move to places a job and clamps past the end" {
+    let q = queue_of(1, [.Queued, .Queued, .Queued, .Queued])
+    q.move_to(1, 2)
+    assert ids(q) == [2, 3, 1, 4]
+    q.move_to(4, 0)
+    assert ids(q) == [4, 2, 3, 1]
+    q.move_to(4, 99)
+    assert ids(q) == [2, 3, 1, 4]
+    q.move_to(3, 1)
+    assert ids(q) == [2, 3, 1, 4]
+    q.move_to(77, 0)
+    assert ids(q) == [2, 3, 1, 4]
+}
+
+test "move up, down and top change what starts next" {
+    let q = queue_of(1, [.Queued, .Queued, .Queued])
+    q.move_up(1)
+    assert ids(q) == [1, 2, 3]
+    q.move_down(1)
+    assert ids(q) == [2, 1, 3]
+    q.move_down(3)
+    assert ids(q) == [2, 1, 3]
+    q.move_up(3)
+    assert ids(q) == [2, 3, 1]
+    q.move_top(1)
+    assert ids(q) == [1, 2, 3]
+    q.move_top(3)
+    assert q.due() == [3]
+}
+
+test "lowering the lanes lets running jobs finish and starts fewer" {
+    let q = queue_of(3, [.Queued, .Queued, .Queued, .Queued, .Queued])
+    assert start_due(mut q) == 3
+    q.set_lanes(1)
+    assert q.running() == 3
+    assert q.due().is_empty()
+    q.finished(1, "/1")
+    q.finished(2, "/2")
+    assert q.due().is_empty()
+    q.finished(3, "/3")
+    assert q.due() == [4]
+    q.set_lanes(0)
+    assert q.lanes == 1
+    q.set_lanes(500)
+    assert q.lanes == MAX_LANES
+}
+
+test "tally counts every stage and adds up speed and time left" {
+    let q = queue_of(4, [.Looking, .Ready, .Queued, .Downloading, .Converting, .Paused, .Done, .Failed, .Cancelled])
+    q.progress(4, Progress { fraction: 0.5, speed: 100, eta_s: 30 }, "video")
+    q.progress(5, Progress { fraction: 0.25, speed: 7, eta_s: 90 }, "converting")
+    q.jobs[5].progress.fraction = 0.25
+    let t = q.tally()
+    assert t.looking == 1 && t.ready == 1 && t.queued == 1 && t.active == 2
+    assert t.paused == 1 && t.done == 1 && t.failed == 1 && t.cancelled == 1
+    assert t.speed == 107
+    assert t.left_s == 90
+    assert t.fraction == 0.4
+}
+
+test "overall progress is zero with no work and one when all of it is done" {
+    let q = queue_of(2, [.Ready, .Failed, .Looking])
+    assert q.tally().fraction == 0.0
+    let done = queue_of(2, [.Done, .Done, .Cancelled])
+    assert done.tally().fraction == 1.0
+    let half = queue_of(2, [.Done, .Queued])
+    assert half.tally().fraction == 0.5
+}
+
+test "total speed cannot overflow" {
+    let q = queue_of(2, [.Downloading, .Downloading])
+    let huge = 18446744073709551615u64
+    q.progress(1, Progress { speed: huge }, "")
+    q.progress(2, Progress { speed: huge }, "")
+    assert q.tally().speed == huge
+}
+
+test "idle means nothing queued or running" {
+    assert queue_of(1, [.Ready, .Paused, .Done, .Failed, .Looking]).is_idle()
+    assert !queue_of(1, [.Queued]).is_idle()
+    assert !queue_of(1, [.Downloading]).is_idle()
+    assert !queue_of(1, [.Converting]).is_idle()
+}
+
+test "every action ignores an id that is not there" {
+    let q = queue_of(2, [.Queued, .Downloading, .Paused])
+    let before = q.clone()
+    q.started(9)
+    q.progress(9, Progress { fraction: 0.5 }, "x")
+    q.converting(9)
+    q.finished(9, "/x")
+    q.failed(9, Fault {})
+    q.described(9, "t", "u", 1, "")
+    q.go(9)
+    assert q.pause(9) == Act.Nothing
+    q.resume(9)
+    assert q.cancel(9) == Act.Nothing
+    q.retry(9)
+    assert q.remove(9) == Act.Nothing
+    q.move_to(9, 0)
+    q.move_up(9)
+    q.move_down(9)
+    q.move_top(9)
+    assert q == before
+    let empty = Queue.new(1)
+    empty.move_top(1)
+    empty.go_all()
+    empty.resume_all()
+    assert empty.pause_all().is_empty()
+    assert empty.retry_failed() == 0
+    assert empty.clear_done() == 0
+}
+
+test "restore queues what quitting interrupted and looks again at the rest" {
+    let q = queue_of(2, [.Downloading, .Converting, .Looking, .Paused, .Done, .Ready, .Failed])
+    q.jobs[0].progress = Progress { fraction: 0.6, done_bytes: 6, total_bytes: 10, speed: 4, eta_s: 1 }
+    q.jobs[0].doing = "video"
+    q.jobs[1].progress = Progress { fraction: 0.3, speed: 4 }
+    q.eager = [3, 4, 3, 99]
+    q.restore()
+    assert stages(q) == [Stage.Queued, .Queued, .Looking, .Paused, .Done, .Ready, .Failed]
+    assert q.jobs[0].progress == Progress { fraction: 0.6, done_bytes: 6, total_bytes: 10 }
+    assert q.jobs[0].doing == ""
+    assert q.jobs[1].progress == Progress {}
+    assert q.eager == [3]
+    assert q.due() == [1, 2]
+}
+
+test "restore repairs the next id, repeated ids and the lanes" {
+    let q = queue_of(2, [.Queued, .Queued, .Queued, .Queued])
+    q.jobs[1].id = 40
+    q.jobs[2].id = 40
+    q.jobs[3].id = 0
+    q.next_id = 2
+    q.lanes = 0
+    q.restore()
+    assert ids(q) == [1, 40, 41, 42]
+    assert q.next_id == 43
+    assert q.lanes == 1
+    assert q.add("n", Recipe {}, .Ready) == 43
+}
+
+test "restore survives ids at the edge of the number range" {
+    let q = queue_of(2, [.Queued, .Queued])
+    q.jobs[0].id = 18446744073709551615
+    q.jobs[1].id = 18446744073709551615
+    q.next_id = 18446744073709551615
+    q.restore()
+    assert ids(q) == [1, 2]
+    assert q.next_id == 3
+}
+
+priv struct Dice { state: u64 }
+
+priv fn Dice.roll(mut d: Dice, sides: u64) -> u64 {
+    d.state = (d.state * 1103515245 + 12345) % 2147483648
+    (d.state / 65536) % sides
+}
+
+priv fn done_ids(q: Queue) -> Vec<u64> {
+    [j.id for j in q.jobs if j.stage is .Done]
+}
+
+/// What must hold after every step, whatever was done.
+priv fn holds(q: Queue, most_running: u64) -> bool {
+    let seen: Set<u64> = Set.new()
+    for j in q.jobs {
+        if j.id == 0 || j.id >= q.next_id { return false }
+        if !seen.insert(j.id) { return false }
+        if j.progress.fraction < 0.0 || j.progress.fraction > 1.0 { return false }
+        if j.stage is .Done && j.progress.fraction != 1.0 { return false }
+    }
+    let t = q.tally()
+    let total = t.looking + t.ready + t.queued + t.active + t.paused + t.done + t.failed + t.cancelled
+    if total != q.jobs.len() { return false }
+    if t.active != q.running() || t.active > most_running { return false }
+    if t.fraction < 0.0 || t.fraction > 1.0 { return false }
+    if q.is_idle() != (t.queued == 0 && t.active == 0) { return false }
+    for id in q.eager {
+        if !(q.stage_of(id) == .Some(Stage.Looking)) { return false }
+    }
+    let due = q.due()
+    if due.len() > q.free_lanes() { return false }
+    for id in due {
+        if !(q.stage_of(id) == .Some(Stage.Queued)) { return false }
+    }
+    true
+}
+
+test "random actions never break the queue" (seed: u64) {
+    let dice = Dice { state: seed * 7919 + 17 }
+    let q = Queue.new(1 + dice.roll(4))
+    // The most that may run: `lanes`, or more only while a lowered limit drains.
+    let ceiling = q.lanes
+    for step in 0..1500 {
+        let done_before = done_ids(q)
+        let removed_done = false
+        // Mostly real ids, sometimes one that was removed or never existed.
+        let id = if q.jobs.is_empty() || dice.roll(12) == 0 { dice.roll(q.next_id + 3) } else { q.jobs[dice.roll(q.jobs.len())].id }
+        let action = dice.roll(30)
+        match action {
+            0 | 1 | 2 => {
+                let first: Stage = match dice.roll(3) { 0 => .Looking, 1 => .Ready, _ => .Queued }
+                let new_id = q.add("https://example.com/${step}", Recipe {}, first)
+                assert new_id + 1 == q.next_id
+                assert q.jobs[q.jobs.len() - 1].id == new_id
+            }
+            3 | 4 | 5 | 6 => {
+                let before = q.running()
+                let started = start_due(mut q)
+                assert before + started <= q.lanes || started == 0
+                assert q.due().is_empty()
+            }
+            7 | 8 | 9 => { q.progress(id, Progress { fraction: dice.roll(140).to_f64() / 100.0, speed: dice.roll(9000), eta_s: dice.roll(600) }, "video") }
+            10 => { q.converting(id) }
+            11 | 12 | 13 => { q.finished(id, "/done/${id}.mp4") }
+            14 => { q.failed(id, Fault { kind: .Network, title: "No connection" }) }
+            15 | 16 => { q.described(id, "Title", "Someone", 60, "") }
+            17 => { q.go(id) }
+            18 => { q.go_all() }
+            19 => {
+                let was = q.stage_of(id)
+                let act = q.pause(id)
+                assert (act == Act.Stop { id }) == (was == .Some(Stage.Downloading) || was == .Some(Stage.Converting))
+            }
+            20 => { q.resume(id) }
+            21 => {
+                if dice.roll(4) == 0 {
+                    let running = q.running()
+                    assert q.pause_all().len() == running
+                    assert q.is_idle()
+                } else {
+                    q.resume_all()
+                }
+            }
+            22 => {
+                let act = q.cancel(id)
+                assert act is .Nothing || act == Act.Stop { id }
+            }
+            23 => { q.retry(id) }
+            24 => { let _ = q.retry_failed() }
+            25 => {
+                removed_done = true
+                let before = q.jobs.len()
+                let had = q.find(id).is_some()
+                let _ = q.remove(id)
+                assert q.find(id) is .None
+                assert q.jobs.len() + (if had { 1 } else { 0 }) == before
+            }
+            26 => {
+                removed_done = true
+                if dice.roll(3) == 0 {
+                    let t = q.tally()
+                    assert q.clear_done() == t.done + t.cancelled
+                }
+            }
+            27 => {
+                let before = q.jobs.len()
+                match dice.roll(4) {
+                    0 => { q.move_to(id, dice.roll(before + 3)) }
+                    1 => { q.move_up(id) }
+                    2 => { q.move_down(id) }
+                    _ => { q.move_top(id) }
+                }
+                assert q.jobs.len() == before
+            }
+            28 => {
+                q.set_lanes(dice.roll(20))
+                assert q.lanes >= 1 && q.lanes <= MAX_LANES
+            }
+            _ => {
+                let copy: Queue = std.json.decode(std.json.encode(q))?
+                assert copy == q
+                if dice.roll(3) == 0 {
+                    q.restore()
+                    assert q.running() == 0
+                }
+            }
+        }
+        let running = q.running()
+        if running < ceiling { ceiling = running }
+        if q.lanes > ceiling { ceiling = q.lanes }
+        assert holds(q, ceiling)
+        if !removed_done {
+            for id in done_before {
+                assert q.stage_of(id) == .Some(Stage.Done)
+            }
+        }
+    }
+}
+
+test "a full run drains the queue in order without passing the lane limit" (seed: u64) {
+    let dice = Dice { state: seed + 3 }
+    let lanes = 1 + dice.roll(5)
+    let q = Queue.new(lanes)
+    let count = 20 + dice.roll(30)
+    for i in 0..count {
+        let _ = q.add("https://example.com/${i}", Recipe {}, .Queued)
+    }
+    let order: Vec<u64> = []
+    let guard = 0u64
+    while !q.is_idle() {
+        guard += 1
+        assert guard < 10000
+        for id in q.due() {
+            q.started(id)
+            order.push(id)
+        }
+        assert q.running() <= lanes
+        assert q.running() > 0
+        let live = [j.id for j in q.jobs if j.stage is .Downloading | .Converting]
+        let pick = live[dice.roll(live.len())]
+        if dice.roll(3) == 0 && q.stage_of(pick) == .Some(Stage.Downloading) {
+            q.converting(pick)
+        } else {
+            q.finished(pick, "/f")
+        }
+    }
+    assert order == [i for i in 1..=count]
+    let t = q.tally()
+    assert t.done == count
+    assert t.fraction == 1.0
+}
