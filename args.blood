@@ -1,0 +1,726 @@
+/// Turns a recipe into the exact words handed to yt-dlp, ffprobe and ffmpeg.
+///
+/// Everything here is a list of separate arguments. Nothing is ever joined into a shell line,
+/// except by `command_line`, which exists only so a person can copy the command.
+namespace leech
+
+/// Where the helper programs live. `ffmpeg_dir` may be empty, and yt-dlp then looks for ffmpeg itself.
+pub struct Tools { ytdlp: str, ffmpeg_dir: str }
+
+/// What yt-dlp prints for each step of a download. The engine reads these lines.
+pub const PROGRESS: str = "download:LEECH|%(progress.status)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.fragment_index)s|%(progress.fragment_count)s"
+
+/// What yt-dlp prints while it merges, converts or embeds after the download.
+pub const POSTPROCESS: str = "postprocess:LEECHPP|%(progress.status)s|%(progress.postprocessor)s"
+
+/// What yt-dlp prints once the finished file is in place.
+pub const FILE_LINE: str = "after_move:LEECHFILE|%(filepath)s"
+
+/// The text with line breaks and other control characters removed, and no spaces at the ends.
+/// An argument is one line, always.
+priv fn tidy(s: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 32 || b == 127 {
+            out.push(s[start..i])
+            start = i + 1
+        }
+    }
+    out.push(s[start..s.len()])
+    out.trim()
+}
+
+/// The name yt-dlp knows a browser by, or `.None` when it cannot read that browser's cookies.
+/// Arc keeps its cookies under its own key, which yt-dlp does not know.
+pub fn cookie_browser(b: Browser) -> Option<str> {
+    match b {
+        .None => .None
+        .Safari => .Some("safari")
+        .Chrome => .Some("chrome")
+        .Firefox => .Some("firefox")
+        .Arc => .None
+        .Brave => .Some("brave")
+        .Edge => .Some("edge")
+        .Vivaldi => .Some("vivaldi")
+        .Opera => .Some("opera")
+    }
+}
+
+priv fn container_name(c: Container) -> str {
+    match c {
+        .Auto => ""
+        .Mp4 => "mp4"
+        .Mov => "mov"
+        .Mkv => "mkv"
+        .Webm => "webm"
+    }
+}
+
+priv fn codec_sort(c: Codec) -> str {
+    match c {
+        .Any => ""
+        .H264 => "vcodec:h264"
+        .Hevc => "vcodec:h265"
+        .Vp9 => "vcodec:vp9"
+        .Av1 => "vcodec:av01"
+    }
+}
+
+/// The codec to prefer. A MOV cannot hold VP9 or AV1, so it asks for H.264 when nothing is chosen.
+priv fn wanted_codec(r: Recipe) -> Codec {
+    if r.codec is .Any && r.encode is .Keep {
+        if r.container is .Mov { return .H264 }
+        if r.container is .Webm { return .Vp9 }
+    }
+    r.codec
+}
+
+/// The order yt-dlp ranks formats in. These are preferences, never filters: when nothing matches,
+/// the nearest thing still downloads.
+///
+/// When the picture is kept as it comes, the codec wins over size, so "H.264" really gives H.264.
+/// When the app re-encodes anyway, size wins and the codec only breaks ties.
+priv fn sort_order(r: Recipe) -> Vec<str> {
+    let order: Vec<str> = []
+    if !r.hdr { order.push("hdr:sdr") }
+    let codec = codec_sort(wanted_codec(r))
+    let codec_first = r.encode is .Keep
+    if codec_first && !codec.is_empty() { order.push(codec.clone()) }
+    if r.max_height > 0 { order.push("res:${r.max_height}") } else if !codec_first && !codec.is_empty() { order.push("res") }
+    if r.max_fps > 0 { order.push("fps:${r.max_fps}") } else if !codec_first && !codec.is_empty() { order.push("fps") }
+    if !codec_first && !codec.is_empty() { order.push(codec) }
+    let aac = r.sound is .M4a || (r.sound is .Best && (r.encode is .H264 | .Hevc || (r.encode is .Keep && r.container is .Mp4 | .Mov)))
+    let opus = r.sound is .Opus || (r.sound is .Best && r.container is .Webm && r.encode is .Keep)
+    if aac { order.push("acodec:aac") } else if opus { order.push("acodec:opus") }
+    order
+}
+
+/// The container yt-dlp is asked to deliver. When ffmpeg runs afterwards this is only a stopover,
+/// so it is one that can hold whatever the site sends.
+priv fn delivery(r: Recipe) -> str {
+    match r.encode {
+        .Keep => {
+            if r.container is .Auto && r.embed_thumbnail { "mp4/mkv" } else { container_name(r.container) }
+        }
+        .H264 | .Hevc => if r.container is .Mkv { "mkv" } else { "mp4" }
+        .ProResProxy | .ProRes422 => "mkv"
+    }
+}
+
+priv fn push_video(mut a: Vec<str>, r: Recipe) {
+    a.push("-f")
+    a.push("bv*+ba/b")
+    let order = sort_order(r)
+    if !order.is_empty() {
+        a.push("-S")
+        a.push(std.text.join(order, ","))
+    }
+    let wrap = delivery(r)
+    if !wrap.is_empty() {
+        a.push("--merge-output-format")
+        a.push(wrap.clone())
+        if !wrap.contains("/") {
+            a.push("--remux-video")
+            a.push(wrap)
+        }
+    }
+}
+
+priv fn push_audio(mut a: Vec<str>, r: Recipe) {
+    a.push("-f")
+    a.push(match r.sound {
+        .M4a => "ba[ext=m4a]/ba/b"
+        .Mp3 => "ba[acodec^=mp3]/ba/b"
+        .Opus => "ba[acodec=opus]/ba/b"
+        .Best | .Wav | .Flac => "ba/b"
+    })
+    a.push("-x")
+    a.push("--audio-format")
+    a.push(match r.sound {
+        .Best => "best"
+        .M4a => "m4a"
+        .Mp3 => "mp3"
+        .Wav => "wav"
+        .Flac => "flac"
+        .Opus => "opus"
+    })
+    if !(r.sound is .Wav | .Flac) {
+        a.push("--audio-quality")
+        a.push(if r.sound_kbps > 0 { "${r.sound_kbps}K" } else { "0" })
+    }
+}
+
+/// Whether the file yt-dlp makes can carry a cover picture. Asking for one where it cannot fails the job.
+priv fn takes_cover(r: Recipe) -> bool {
+    if r.kind is .Audio { return !(r.sound is .Wav) }
+    r.encode is .Keep && !(r.container is .Webm)
+}
+
+/// A clean cut means yt-dlp has ffmpeg re-encode the part, and again whenever it splits or removes
+/// pieces. Left alone, ffmpeg does that at a middling quality, and puts AC-3 sound in an MKV.
+/// These are the ffmpeg words that ask for better.
+priv fn cut_quality(r: Recipe) -> str {
+    if r.kind is .Video && delivery(r) == "mkv" { "-crf 18 -c:a aac -b:a 256k" } else { "-crf 18 -b:a 256k" }
+}
+
+/// The name for each chapter's own file: the usual name, then the chapter's number and title.
+priv fn chapter_template(template: str) -> str {
+    let whole = to_ytdlp(template)
+    let name: view str = whole[0..whole.len() - 8]
+    "${name} - %(section_number)02d %(section_title|Chapter)s.%(ext)s"
+}
+
+priv fn push_extras(mut a: Vec<str>, r: Recipe) {
+    if r.trim {
+        let end = if r.to_s > r.from_s { "${r.to_s}" } else { "inf" }
+        a.push("--download-sections")
+        a.push("*${r.from_s}-${end}")
+        a.push("--force-keyframes-at-cuts")
+        a.push("--downloader-args")
+        a.push("ffmpeg_o:${cut_quality(r)}")
+        if r.split_chapters {
+            a.push("--postprocessor-args")
+            a.push("SplitChapters+ffmpeg_o:${cut_quality(r)}")
+        }
+        if r.sponsor is .Remove {
+            a.push("--postprocessor-args")
+            a.push("ModifyChapters+ffmpeg_o:${cut_quality(r)}")
+        }
+    }
+    if r.split_chapters {
+        a.push("--split-chapters")
+        a.push("-o")
+        a.push("chapter:${chapter_template(r.template)}")
+    }
+
+    let subs = if r.kind is .Audio && r.subs is .Embed { Subs.Off } else { r.subs }
+    if !(subs is .Off) {
+        let langs = tidy(r.sub_langs).replace(" ", "")
+        a.push("--write-subs")
+        if r.auto_subs { a.push("--write-auto-subs") }
+        a.push("--sub-langs")
+        a.push(if langs.is_empty() { "en" } else { langs })
+        a.push("--convert-subs")
+        a.push(match r.sub_format {
+            .Srt => "srt"
+            .Vtt => "vtt"
+            .Ass => "ass"
+        })
+        a.push(if subs is .Embed { "--embed-subs" } else { "--no-embed-subs" })
+    }
+
+    if r.embed_thumbnail && takes_cover(r) { a.push("--embed-thumbnail") }
+    if r.save_thumbnail {
+        a.push("--write-thumbnail")
+        a.push("--convert-thumbnails")
+        a.push("jpg")
+    }
+    if r.embed_metadata {
+        a.push("--embed-metadata")
+        if !r.embed_chapters { a.push("--no-embed-chapters") }
+    } else if r.embed_chapters {
+        a.push("--embed-chapters")
+    }
+    match r.sponsor {
+        .Off => {}
+        .Mark => {
+            a.push("--sponsorblock-mark")
+            a.push("all")
+        }
+        .Remove => {
+            a.push("--sponsorblock-remove")
+            a.push("sponsor,selfpromo,interaction")
+        }
+    }
+    if r.live_from_start { a.push("--live-from-start") }
+}
+
+priv fn push_files(mut a: Vec<str>, r: Recipe) {
+    match r.duplicates {
+        .Skip => a.push("--no-overwrites")
+        .Overwrite => a.push("--force-overwrites")
+        .Number => {}
+    }
+    if r.plain_names { a.push("--restrict-filenames") }
+}
+
+/// Cookies and proxy: what both a download and a look-up need to reach the site.
+priv fn push_access(mut a: Vec<str>, r: Recipe) {
+    let proxy = tidy(r.proxy)
+    if !proxy.is_empty() {
+        a.push("--proxy")
+        a.push(proxy)
+    }
+    if cookie_browser(r.cookies) is .Some(name) {
+        a.push("--cookies-from-browser")
+        a.push(name)
+    }
+}
+
+priv fn push_network(mut a: Vec<str>, r: Recipe) {
+    if r.limit_kbps > 0 {
+        a.push("--limit-rate")
+        a.push("${std.num.min(r.limit_kbps, 100000000) * 125}")
+    }
+    push_access(mut a, r)
+    a.push("--retries")
+    a.push("${r.retries}")
+    a.push("--fragment-retries")
+    a.push("${r.retries}")
+    if r.sleep_s > 0 {
+        a.push("--sleep-requests")
+        a.push("1")
+        a.push("--sleep-interval")
+        a.push("${r.sleep_s}")
+    }
+    if r.fragments > 1 {
+        a.push("--concurrent-fragments")
+        a.push("${std.num.min(r.fragments, 16)}")
+    }
+}
+
+/// The address as one argument: one line, no spaces around it.
+priv fn address(url: str) -> str { tidy(url) }
+
+/// Everything yt-dlp is given to download one link, without the program's own name. The link comes
+/// last, after `--`, so a link that starts with `-` can never be read as an option.
+pub fn download_args(r: Recipe, s: Settings, url: str, tools: Tools) -> Vec<str> {
+    let a: Vec<str> = ["--ignore-config", "--no-playlist", "--newline", "--no-colors", "--progress"]
+    a.push("--progress-template")
+    a.push(PROGRESS.clone())
+    a.push("--progress-template")
+    a.push(POSTPROCESS.clone())
+    a.push("--print")
+    a.push(FILE_LINE.clone())
+    a.push("--continue")
+
+    let folder = tidy(if r.folder.trim().is_empty() { s.folder } else { r.folder })
+    if !folder.is_empty() {
+        a.push("-P")
+        a.push(folder)
+    }
+    a.push("-o")
+    a.push(to_ytdlp(r.template))
+    let ffmpeg = tidy(tools.ffmpeg_dir)
+    if !ffmpeg.is_empty() {
+        a.push("--ffmpeg-location")
+        a.push(ffmpeg)
+    }
+
+    if r.kind is .Audio { push_audio(mut a, r) } else { push_video(mut a, r) }
+    push_extras(mut a, r)
+    push_files(mut a, r)
+    push_network(mut a, r)
+
+    if split_extra(r.extra) is .Ok(extra) {
+        for word in move extra { a.push(word) }
+    }
+    a.push("--")
+    a.push(address(url))
+    a
+}
+
+/// What yt-dlp is given to describe a link as JSON without downloading anything.
+pub fn info_args(url: str, r: Recipe, tools: Tools) -> Vec<str> {
+    let a: Vec<str> = ["--dump-single-json", "--flat-playlist", "--no-warnings", "--ignore-config", "--no-colors"]
+    push_access(mut a, r)
+    a.push("--")
+    a.push(address(url))
+    a
+}
+
+/// Options that take a value, so the word after them belongs to them. From `yt-dlp --help`.
+priv const VALUED: str = " --add-headers --age-limit --alias --ap-mso --ap-password --ap-username --audio-format --audio-quality --batch-file --break-match-filters --buffer-size --cache-dir --client-certificate --client-certificate-key --client-certificate-password --color --compat-options --concat-playlist --concurrent-fragments --config-locations --convert-subs --convert-subtitles --convert-thumbnails --cookies --cookies-from-browser --date --dateafter --datebefore --default-search --download-archive --download-sections --downloader --downloader-args --encoding --exec --exec-before-download --external-downloader --external-downloader-args --extractor-args --extractor-retries --ffmpeg-location --file-access-retries --fixup --format --format-sort --fragment-retries --geo-verification-proxy --http-chunk-size --ies --impersonate --js-runtimes --limit-rate --load-info-json --match-filters --max-downloads --max-filesize --max-sleep-interval --merge-output-format --min-filesize --min-sleep-interval --netrc-cmd --netrc-location --output --output-na-placeholder --parse-metadata --password --paths --playlist-items --plugin-dirs --postprocessor-args --ppa --preset-alias --print --print-to-file --progress-delta --progress-template --proxy --recode-video --remote-components --remove-chapters --remux-video --replace-in-metadata --retries --retry-sleep --skip-playlist-after-errors --sleep-interval --sleep-requests --sleep-subtitles --socket-timeout --source-address --sponsorblock-api --sponsorblock-chapter-title --sponsorblock-mark --sponsorblock-remove --sub-format --sub-langs --throttled-rate --trim-filenames --twofactor --update-to --use-extractors --use-postprocessor --username --video-password --wait-for-video --xff -2 -I -N -O -P -R -S -a -f -o -p -r -t -u "
+
+/// Options the app keeps for itself: they would move the file, silence the progress lines, stop the
+/// download from happening, turn one job into many, or run another program.
+priv const TAKEN: str = " --output -o --paths -P --progress-template --no-progress --newline --no-newline --quiet -q --print -O --print-to-file --dump-json -j --dump-single-json -J --simulate -s --skip-download --no-download --batch-file -a --update -U --update-to --exec --exec-before-download --config-locations --netrc-cmd --ffmpeg-location --load-info-json --alias --plugin-dirs --color --print-traffic --dump-pages --write-pages --list-formats -F --list-subs --list-thumbnails --list-extractors --extractor-descriptions --list-impersonate-targets --ap-list-mso --dump-user-agent --help -h --version --yes-playlist --flat-playlist --get-url -g --get-title -e --get-id --get-thumbnail --get-description --get-duration --get-filename --get-format --id "
+
+priv fn listed(list: str, name: str) -> bool { list.contains(" ${name} ") }
+
+/// A word shortened for an error message.
+priv fn quoted(word: str) -> str {
+    if word.len() <= 24 { return "“${word}”" }
+    "“${word[0..word.floor_char_boundary(24)]}…”"
+}
+
+/// Cuts text into words the way a shell would: spaces separate, quotes group, a backslash keeps
+/// the next character.
+priv fn words(text: str) -> Result<Vec<str>, str> {
+    let out: Vec<str> = []
+    let word = std.bytes.Bytes.new()
+    let open = false
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        i += 1
+        if quote == '\'' {
+            if b == '\'' { quote = 0 } else { word.push_byte(b) }
+        } else if quote == '"' {
+            if b == '"' {
+                quote = 0
+            } else if b == '\\' && i < text.len() && (text.byte(i) == '"' || text.byte(i) == '\\') {
+                word.push_byte(text.byte(i))
+                i += 1
+            } else {
+                word.push_byte(b)
+            }
+        } else if b == '\'' || b == '"' {
+            quote = b
+            open = true
+        } else if b == '\\' {
+            if i >= text.len() { return .Err("Ends with a lone backslash.") }
+            word.push_byte(text.byte(i))
+            i += 1
+            open = true
+        } else if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+            if open {
+                out.push(word.to_str() ?? "")
+                word.clear()
+                open = false
+            }
+        } else {
+            word.push_byte(b)
+            open = true
+        }
+    }
+    if quote != 0 { return .Err("A quote is not closed.") }
+    if open { out.push(word.to_str() ?? "") }
+    .Ok(out)
+}
+
+/// Checks one option name against what the app keeps for itself.
+priv fn refuse(name: str) -> Option<str> {
+    if listed(TAKEN, name) { .Some("Leech sets ${name} itself.") } else { .None }
+}
+
+/// The raw extra arguments as separate words, or a short reason they cannot be used. No shell is
+/// involved. Refused: unbalanced quotes, loose words such as a second link, and options that would
+/// break the queue or the app's reading of progress.
+pub fn split_extra(extra: str) -> Result<Vec<str>, str> {
+    let all = match words(extra) {
+        .Ok(w) => w
+        .Err(why) => return .Err(why)
+    }
+    let i: u64 = 0
+    while i < all.len() {
+        let word = all[i].clone()
+        i += 1
+        for j in 0..word.len() {
+            if word.byte(j) < 32 || word.byte(j) == 127 { return .Err("Line breaks are not allowed.") }
+        }
+        if word == "--" { return .Err("“--” is not allowed.") }
+        if !word.starts_with("-") || word == "-" { return .Err("${quoted(word)} is not an option.") }
+        let takes_next = false
+        let name = word.clone()
+        if word.starts_with("--") {
+            let cut = word.find("=") ?? word.len()
+            name = word[0..cut].clone()
+            if refuse(name) is .Some(why) { return .Err(why) }
+            takes_next = cut == word.len() && listed(VALUED, name)
+        } else {
+            let j: u64 = 1
+            while j < word.len() {
+                if word.byte(j) >= 128 { break }
+                name = "-${word[j..j + 1]}"
+                if refuse(name) is .Some(why) { return .Err(why) }
+                if listed(VALUED, name) {
+                    takes_next = j + 1 == word.len()
+                    break
+                }
+                j += 1
+            }
+        }
+        if takes_next {
+            if i >= all.len() { return .Err("${name} needs a value.") }
+            for j in 0..all[i].len() {
+                if all[i].byte(j) < 32 || all[i].byte(j) == 127 { return .Err("Line breaks are not allowed.") }
+            }
+            i += 1
+        }
+    }
+    .Ok(all)
+}
+
+/// What ffprobe found in a file. Empty and zero mean "not there" or "not known".
+pub struct Probe { vcodec: str, acodec: str, fps: f64, height: u64, has_video: bool, has_audio: bool }
+
+/// What ffprobe is given to describe a file as JSON.
+pub fn probe_args(path: str) -> Vec<str> {
+    ["-v", "error", "-print_format", "json", "-show_streams", "-show_format", local(path)]
+}
+
+/// A path that can never be read as an option.
+priv fn local(path: str) -> str {
+    if path.starts_with("-") { "./${path}" } else { path.clone() }
+}
+
+/// A rate such as "30000/1001" or "25" as a number. Anything else is 0.
+priv fn rate(text: str) -> f64 {
+    let parts = text.split("/")
+    if parts.is_empty() { return 0.0 }
+    let top = std.num.parse_f64(parts[0]) ?? 0.0
+    if parts.len() < 2 { return top }
+    let bottom = std.num.parse_f64(parts[1]) ?? 0.0
+    if bottom > 0.0 { top / bottom } else { 0.0 }
+}
+
+priv fn text_of(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(found) { found.as_str() ?? "" } else { "" }
+}
+
+/// Reads ffprobe's JSON. Tolerant: whatever is missing or broken comes back empty or zero. A cover
+/// picture does not count as video.
+pub fn parse_probe(json: str) -> Probe {
+    let p = Probe { vcodec: "", acodec: "", fps: 0.0, height: 0, has_video: false, has_audio: false }
+    let root = std.json.Value.parse(json) ?? std.json.Value.parse("{}") ?? return p
+    let .Some(streams) = root.get_view("streams") else { return p }
+    if !streams.is_array() { return p }
+    for i in 0..streams.len() {
+        let .Some(s) = streams.at_view(i) else { continue }
+        let kind = text_of(s, "codec_type")
+        if kind == "audio" && !p.has_audio {
+            p.has_audio = true
+            p.acodec = text_of(s, "codec_name")
+        }
+        if kind == "video" && !p.has_video {
+            let cover = if s.get_view("disposition") is .Some(d) {
+                if d.get_view("attached_pic") is .Some(flag) { (flag.as_u64() ?? 0) == 1 } else { false }
+            } else { false }
+            if cover { continue }
+            p.has_video = true
+            p.vcodec = text_of(s, "codec_name")
+            if s.get_view("height") is .Some(h) { p.height = h.as_u64() ?? 0 }
+            let fps = rate(text_of(s, "avg_frame_rate"))
+            p.fps = if fps > 0.0 { fps } else { rate(text_of(s, "r_frame_rate")) }
+        }
+    }
+    p
+}
+
+/// The nearest frame rate an editor expects, as ffmpeg writes it. Unknown rates become 30.
+priv fn standard_rate(fps: f64) -> str {
+    if !(fps > 0.0) { return "30" }
+    let known: Vec<(f64, str)> = [
+        (23.976, "24000/1001"), (24.0, "24"), (25.0, "25"), (29.97, "30000/1001"),
+        (30.0, "30"), (48.0, "48"), (50.0, "50"), (59.94, "60000/1001"), (60.0, "60"),
+    ]
+    let best = "${(fps + 0.5).to_u64()}"
+    let gap = 0.5
+    for k in known {
+        let d = if fps > k.0 { fps - k.0 } else { k.0 - fps }
+        if d < gap {
+            gap = d
+            best = k.1.clone()
+        }
+    }
+    best
+}
+
+/// The lower-case extension of a path, without the dot. Empty when there is none.
+priv fn extension(path: str) -> str {
+    let dot = path.rfind(".") ?? return ""
+    let slash = path.rfind("/") ?? 0
+    if dot < slash || dot + 1 >= path.len() { return "" }
+    let out = std.bytes.Bytes.new()
+    for i in dot + 1..path.len() {
+        let b = path.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    out.to_str() ?? ""
+}
+
+/// The extension the finished file should have, or empty to keep the one it has.
+priv fn target_extension(r: Recipe) -> str {
+    if r.kind is .Audio { return "" }
+    match r.encode {
+        .Keep => ""
+        .ProResProxy | .ProRes422 => "mov"
+        .H264 | .Hevc => match r.container {
+            .Mkv => "mkv"
+            .Mov => "mov"
+            .Auto | .Mp4 | .Webm => "mp4"
+        }
+    }
+}
+
+/// Where the converted file goes: beside the download, with the right extension. When that would
+/// be the download itself, " (edit)" is added to the name.
+pub fn converted_path(r: Recipe, input: str) -> str {
+    let old = extension(input)
+    let stem = if old.is_empty() { input.clone() } else { input[0..input.len() - old.len() - 1].clone() }
+    let want = target_extension(r)
+    let ext = if want.is_empty() { old.clone() } else { want }
+    let tail = if ext.is_empty() { "" } else { ".${ext}" }
+    if ext == old { "${stem} (edit)${tail}" } else { "${stem}${tail}" }
+}
+
+/// The audio encoder that suits a file of this extension.
+priv fn audio_encoder(ext: str) -> str {
+    if ext == "wav" { return "pcm_s16le" }
+    if ext == "mp3" { return "libmp3lame" }
+    if ext == "flac" { return "flac" }
+    if ext == "opus" || ext == "ogg" || ext == "webm" { return "libopus" }
+    "aac"
+}
+
+priv fn has_bitrate(encoder: str) -> bool { encoder == "aac" || encoder == "libmp3lame" || encoder == "libopus" }
+
+/// What ffmpeg is given after the download, or `.None` when the file is already right.
+///
+/// The picture is re-encoded only when its codec is wrong or a constant frame rate is asked for,
+/// and the sound only when its codec is wrong or it is being leveled. Whatever is already right
+/// is copied untouched.
+pub fn convert_args(r: Recipe, p: Probe, input: str, output: str) -> Option<Vec<str>> {
+    let out_ext = extension(output)
+    let level = r.normalize && p.has_audio
+    let picture = p.has_video && !(r.kind is .Audio)
+    let a: Vec<str> = ["-hide_banner", "-nostdin", "-y", "-v", "error", "-progress", "pipe:1", "-nostats", "-i", local(input)]
+
+    if !picture {
+        if !level { return .None }
+        let encoder = audio_encoder(out_ext)
+        a.push("-map")
+        a.push("0:a")
+        a.push("-vn")
+        a.push("-map_metadata")
+        a.push("0")
+        push_sound(mut a, r, encoder, true)
+        a.push(local(output))
+        return .Some(a)
+    }
+
+    let cfr = r.constant_fps && !(r.encode is .Keep)
+    let encode_picture = match r.encode {
+        .Keep => false
+        .H264 => p.vcodec != "h264" || cfr
+        .Hevc => p.vcodec != "hevc" || cfr
+        .ProResProxy | .ProRes422 => true
+    }
+    let encoder = match r.encode {
+        .Keep => audio_encoder(out_ext)
+        .H264 | .Hevc => "aac"
+        .ProResProxy | .ProRes422 => "pcm_s16le"
+    }
+    let encode_sound = p.has_audio && match r.encode {
+        .Keep => level
+        .H264 | .Hevc => level || p.acodec != "aac"
+        .ProResProxy | .ProRes422 => true
+    }
+    let rewrap = !(r.encode is .Keep) && extension(input) != out_ext
+    if !encode_picture && !encode_sound && !rewrap { return .None }
+
+    let apple = out_ext == "mp4" || out_ext == "mov" || out_ext == "m4v"
+    a.push("-map")
+    a.push(if encode_picture { "0:V" } else { "0:v" })
+    a.push("-map")
+    a.push("0:a?")
+    a.push("-map")
+    a.push("0:s?")
+    a.push("-map_metadata")
+    a.push("0")
+    a.push("-map_chapters")
+    a.push("0")
+
+    a.push("-c:v")
+    if !encode_picture {
+        a.push("copy")
+    } else {
+        match r.encode {
+            .ProResProxy | .ProRes422 => {
+                a.push("prores_ks")
+                a.push("-profile:v")
+                a.push(if r.encode is .ProResProxy { "0" } else { "2" })
+                a.push("-vendor")
+                a.push("apl0")
+                a.push("-pix_fmt")
+                a.push("yuv422p10le")
+            }
+            .Hevc => {
+                a.push("libx265")
+                a.push("-crf")
+                a.push("20")
+                a.push("-preset")
+                a.push("medium")
+                a.push("-pix_fmt")
+                a.push("yuv420p")
+            }
+            .H264 | .Keep => {
+                a.push("libx264")
+                a.push("-crf")
+                a.push("18")
+                a.push("-preset")
+                a.push("medium")
+                a.push("-pix_fmt")
+                a.push("yuv420p")
+            }
+        }
+        if cfr {
+            a.push("-fps_mode")
+            a.push("cfr")
+            a.push("-r")
+            a.push(standard_rate(p.fps))
+        }
+    }
+    if r.encode is .Hevc && apple {
+        a.push("-tag:v")
+        a.push("hvc1")
+    }
+
+    if encode_sound { push_sound(mut a, r, encoder, level) } else {
+        a.push("-c:a")
+        a.push("copy")
+    }
+    a.push("-c:s")
+    a.push(if apple { "mov_text" } else if extension(input) == out_ext { "copy" } else { "srt" })
+    if apple {
+        a.push("-movflags")
+        a.push("+faststart")
+    }
+    a.push(local(output))
+    .Some(a)
+}
+
+/// The sound half of a convert: leveling, encoder and bit rate.
+priv fn push_sound(mut a: Vec<str>, r: Recipe, encoder: str, level: bool) {
+    if level {
+        a.push("-af")
+        a.push("loudnorm=I=-16:TP=-1.5:LRA=11")
+        a.push("-ar")
+        a.push("48000")
+    }
+    a.push("-c:a")
+    a.push(encoder.clone())
+    if has_bitrate(encoder) {
+        a.push("-b:a")
+        a.push(if r.sound_kbps > 0 { "${r.sound_kbps}k" } else if encoder == "libopus" { "160k" } else { "256k" })
+    }
+}
+
+priv fn shell_safe(word: str) -> bool {
+    if word.is_empty() { return false }
+    for i in 0..word.len() {
+        let b = word.byte(i)
+        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        if !plain && !(b == '_' || b == '@' || b == '%' || b == '+' || b == '=' || b == ':' || b == ',' || b == '.' || b == '/' || b == '-') { return false }
+    }
+    true
+}
+
+priv fn shell_word(word: str) -> str {
+    if shell_safe(word) { return word.clone() }
+    "'${word.replace("'", "'\\''")}'"
+}
+
+/// The program and its arguments as one line that is safe to paste into a terminal.
+pub fn command_line(program: str, args: Vec<str>) -> str {
+    let line = shell_word(program)
+    for arg in args {
+        line.push(" ")
+        line.push(shell_word(arg))
+    }
+    line
+}
