@@ -1,0 +1,120 @@
+namespace leech
+
+test "links are found whatever separates them" {
+    let rows: Vec<(str, Vec<str>)> = [
+        ("https://a.com/1 https://b.com/2", ["https://a.com/1", "https://b.com/2"]),
+        ("https://a.com/1\nhttps://b.com/2\r\nhttp://c.com/3\thttps://d.com/4", ["https://a.com/1", "https://b.com/2", "http://c.com/3", "https://d.com/4"]),
+        ("https://a.com/1, https://b.com/2,https://c.com/3;https://d.com/4|https://e.com/5", ["https://a.com/1", "https://b.com/2", "https://c.com/3", "https://d.com/4", "https://e.com/5"]),
+        ("<https://a.com/1> <https://b.com/2>", ["https://a.com/1", "https://b.com/2"]),
+        ("\"https://a.com/1\" 'https://b.com/2' `https://c.com/3`", ["https://a.com/1", "https://b.com/2", "https://c.com/3"]),
+        ("“https://a.com/1” ‘https://b.com/2’ «https://c.com/3»", ["https://a.com/1", "https://b.com/2", "https://c.com/3"]),
+        ("[a video](https://a.com/1) and [another](https://b.com/2).", ["https://a.com/1", "https://b.com/2"]),
+        ("[https://a.com/1] (https://b.com/2) {https://c.com/3}", ["https://a.com/1", "https://b.com/2", "https://c.com/3"]),
+        ("(https://a.com/1)(https://b.com/2)", ["https://a.com/1", "https://b.com/2"]),
+        ("- https://a.com/1\n* https://b.com/2\n1. https://c.com/3", ["https://a.com/1", "https://b.com/2", "https://c.com/3"]),
+        ("**https://a.com/1** watch this: https://b.com/2!", ["https://a.com/1", "https://b.com/2"]),
+        ("see url=https://a.com/1", ["https://a.com/1"]),
+        ("<a href=\"https://a.com/1\">link</a>", ["https://a.com/1"]),
+    ]
+    for row in rows { std.test.assert_eq(row.0, find_urls(row.0), row.1.clone()) }
+}
+
+test "trailing punctuation goes, but not what belongs to the link" {
+    let rows: Vec<(str, str)> = [
+        ("https://a.com/x.", "https://a.com/x"), ("https://a.com/x,", "https://a.com/x"), ("https://a.com/x;", "https://a.com/x"),
+        ("https://a.com/x:", "https://a.com/x"), ("https://a.com/x!?", "https://a.com/x"), ("https://a.com/x...", "https://a.com/x"),
+        ("https://a.com/x).", "https://a.com/x"), ("https://a.com/x]", "https://a.com/x"), ("https://a.com/x}", "https://a.com/x"),
+        ("https://en.wikipedia.org/wiki/Blood_(film)", "https://en.wikipedia.org/wiki/Blood_(film)"),
+        ("(https://en.wikipedia.org/wiki/Blood_(film))", "https://en.wikipedia.org/wiki/Blood_(film)"),
+        ("https://a.com/x/", "https://a.com/x/"), ("https://a.com/x?v=1&t=2s#frag", "https://a.com/x?v=1&t=2s#frag"),
+        ("https://a.com/x_", "https://a.com/x_"), ("https://a.com/a,b", "https://a.com/a,b"),
+        ("https://a.com/file.mp4", "https://a.com/file.mp4"), ("https://a.com/x-", "https://a.com/x-"),
+        ("https://www.youtube.com/watch?v=jNQXAC9IVRw&list=PLzH6n4zXuckpfMu_4Ff8E7Z1behQks5ba", "https://www.youtube.com/watch?v=jNQXAC9IVRw&list=PLzH6n4zXuckpfMu_4Ff8E7Z1behQks5ba"),
+        ("https://web.archive.org/web/2020/https://example.com/page", "https://web.archive.org/web/2020/https://example.com/page"),
+        ("https://a.com/go?u=https://b.com/x", "https://a.com/go?u=https://b.com/x"),
+        ("https://ja.wikipedia.org/wiki/日本語", "https://ja.wikipedia.org/wiki/日本語"),
+        ("https://例え.jp/ビデオ。", "https://例え.jp/ビデオ。"),
+        ("HTTPS://Example.COM/Path", "https://Example.COM/Path"), ("Http://a.com", "http://a.com"),
+        ("https://user:pw@a.com:8443/x", "https://user:pw@a.com:8443/x"), ("http://[::1]:8080/x", "http://[::1]:8080/x"),
+        ("http://localhost:3000/v", "http://localhost:3000/v"), ("https://a.com", "https://a.com"),
+    ]
+    for row in rows { std.test.assert_eq(row.0, find_urls(row.0), [row.1.clone()]) }
+}
+
+test "a bare domain with a path gets https added" {
+    let rows: Vec<(str, str)> = [
+        ("youtube.com/watch?v=abc", "https://youtube.com/watch?v=abc"), ("www.vimeo.com/123", "https://www.vimeo.com/123"),
+        ("youtu.be/abc", "https://youtu.be/abc"), ("  youtu.be/abc.  ", "https://youtu.be/abc"),
+        ("(youtu.be/abc)", "https://youtu.be/abc"), ("m.youtube.com/watch?v=1", "https://m.youtube.com/watch?v=1"),
+        ("example.com:8080/x", "https://example.com:8080/x"), ("sub.domain.co.uk/a/b", "https://sub.domain.co.uk/a/b"),
+        ("YouTube.com/Watch", "https://YouTube.com/Watch"), ("例え.jp/ビデオ", "https://例え.jp/ビデオ"),
+    ]
+    for row in rows { std.test.assert_eq(row.0, find_urls(row.0), [row.1.clone()]) }
+}
+
+test "ordinary words are not links" {
+    let rows: Vec<str> = [
+        "", " ", "hello", "hello world", "youtube.com", "www.youtube.com", "e.g. this", "and/or", "1.5/2", "3/4", "a/b/c",
+        "file.txt", "v1.2.3/notes", "me@example.com/x", "/usr/local/bin", "./run.sh", "../a.b/c", "C:/Users/x.y/z",
+        "http://", "https://", "https:// a.com", "http:///x", "https://.", "ftp://a.com/x", "file:///tmp/x.mp4",
+        "javascript://a.com/x", "mailto:me@a.com", "example.com/", ".com/x", "-a.com/x", "a..com/x", "a.c/x", "a.c0m/x",
+        "example.com:/x", "example.com:port/x", "...", "://", "h", "http", "https", "é", "\u{0}", "日本語/日本語",
+    ]
+    for row in rows { std.test.assert_eq(row, find_urls(row), Vec<str>.new()) }
+}
+
+test "repeats are dropped and the first order kept" {
+    let found = find_urls("https://b.com/2 https://a.com/1 https://b.com/2\nhttps://a.com/1, https://c.com/3 b.com/2 https://b.com/2")
+    assert found == ["https://b.com/2", "https://a.com/1", "https://c.com/3"]
+}
+
+test "a huge paste stops at the limit" {
+    let text = std.text.Builder.new()
+    for i in 0..2000 { text.push_str("https://example.com/v/${i}\n") }
+    let found = find_urls(text.finish())
+    assert found.len() == MAX_LINKS
+    assert found[0] == "https://example.com/v/0"
+    assert found[499] == "https://example.com/v/499"
+}
+
+test "hostile pastes are read without trapping" {
+    let rows: Vec<str> = [
+        std.text.repeat("https://", 5000), std.text.repeat("(", 50000), std.text.repeat("a.b/", 5000),
+        std.text.repeat("x", 200000), "https://${std.text.repeat("a", 20000)}.com/x", std.text.repeat("é", 10000),
+        std.text.repeat("h", 9000), std.text.repeat("\n", 10000), std.text.repeat(")", 9000), "https://a.com/${std.text.repeat(")", 3000)}",
+        std.text.repeat("https://a.com/x,", 3000), "\u{202e}https://a.com/x", "https://a.com/\u{0}x", std.text.repeat("“”", 3000),
+    ]
+    for row in rows { assert find_urls(row).len() <= MAX_LINKS }
+    assert find_urls("https://a.com/${std.text.repeat(")", 3000)}") == ["https://a.com/"]
+    assert find_urls(std.text.repeat("https://a.com/x,", 3000)) == ["https://a.com/x"]
+    assert find_urls("https://a.com/\u{0}x") == ["https://a.com/"]
+}
+
+test "one copied link is recognised, and nothing more or less" {
+    let yes: Vec<str> = [
+        "https://www.youtube.com/watch?v=jNQXAC9IVRw", "  https://youtu.be/abc\n", "http://a.com", "youtu.be/abc",
+        "www.vimeo.com/123", "HTTPS://A.COM/X", "https://en.wikipedia.org/wiki/Blood_(film)",
+    ]
+    for row in yes { std.test.assert_eq(row, looks_like_url(row), true) }
+    let no: Vec<str> = [
+        "", " ", "hello", "youtube.com", "watch https://a.com/x", "https://a.com/x https://b.com/y", "https://a.com/x.",
+        "<https://a.com/x>", "https://a.com/x,https://b.com/y", "https://", "a b", "é", "(youtu.be/abc)",
+    ]
+    for row in no { std.test.assert_eq(row, looks_like_url(row), false) }
+}
+
+test "the site of a link is short and lowercase" {
+    let rows: Vec<(str, str)> = [
+        ("https://www.youtube.com/watch?v=abc", "youtube.com"), ("www.youtube.com/watch", "youtube.com"),
+        ("https://m.youtube.com/watch", "youtube.com"), ("https://YouTu.be/abc", "youtu.be"), ("http://Vimeo.com", "vimeo.com"),
+        ("https://player.vimeo.com/video/1", "player.vimeo.com"), ("https://a.com:8443/x", "a.com"),
+        ("https://user:pw@a.com/x", "a.com"), ("https://a.com?x=1", "a.com"), ("https://a.com#top", "a.com"),
+        ("https://m.com/x", "m.com"), ("https://www.com/x", "www.com"), ("https://www.m.example.org", "m.example.org"),
+        ("  https://archive.org/details/BigBuckBunny_124  ", "archive.org"), ("http://localhost:3000/v", "localhost"),
+        ("https://例え.jp/x", "例え.jp"), ("https://a.com/go?u=https://b.com/@x", "a.com"),
+        ("", ""), (" ", ""), ("hello", ""), ("hello world", ""), ("https://", ""), ("https:///x", ""), ("://", ""),
+        ("/just/a/path", ""), ("https://a b.com/x", ""), ("https://.com", ""), ("https://a..b/x", ""), ("https://a.com./x", ""),
+        ("http://[::1]:8080/x", ""), ("mailto:me@a.com", "a.com"), ("\u{0}", ""), ("é", ""),
+    ]
+    for row in rows { std.test.assert_eq(row.0, host_of(row.0), row.1.clone()) }
+}
