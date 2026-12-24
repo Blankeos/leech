@@ -67,7 +67,7 @@ priv fn needs_card(mut v: ui.View<Msg>, a: App) {
     v.col("card", ui.Box { gap: 10.0, style: v.style(ui.Style { pad: ui.Insets.all(18.0), ..card() }) }) { mut v =>
         let state = if busy || failed { a.setup.line() } else if have {
             if a.ytdlp_version.len() > 0 { "Ready · ${a.ytdlp_version}" } else { "Ready" }
-        } else { "Does the downloading. 35 MB from its official release, checked before use." }
+        } else { "Does the downloading. About 55 MB from its official release, checked before use." }
         need_row(mut v, "ytdlp", "yt-dlp", state, have && !busy, failed)
         if busy { meter(mut v, a.setup.fraction()) }
         let ff = a.tools.ffmpeg_dir.len() > 0
