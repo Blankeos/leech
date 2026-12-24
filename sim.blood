@@ -12,6 +12,11 @@ pub const VEIN_STILL: f32 = 2.0
 pub const VEIN_DONE: f32 = 3.0
 pub const VEIN_DEAD: f32 = 4.0
 pub const VEIN_SEEKING: f32 = 5.0
+/// Coming in, but nobody knows how much there is.
+pub const VEIN_UNSIZED: f32 = 6.0
+/// ffmpeg is at work on it.
+pub const VEIN_CHURNING: f32 = 7.0
+pub const VEIN_HELD: f32 = 8.0
 
 /// Points a second, every second.
 pub const GRAVITY: f32 = 2600.0
@@ -49,8 +54,8 @@ pub struct Sim {
     room: Room = Room {}
     /// The pool's level, 0 to 1, eased towards the overall progress.
     level: f32 = 0.0
-    /// What each job's vein shows, eased towards its real progress so nothing jumps.
-    shown: Map<u64, f32> = Map.new()
+    /// The liquid in each job's vein, sprung towards its real progress.
+    surges: Map<u64, Surge> = Map.new()
     /// A wave of light through a vein that has just finished, 1 fading to 0.
     flash: Map<u64, f32> = Map.new()
     /// The stage each job was in a frame ago, to notice what has just happened.
@@ -68,13 +73,15 @@ pub struct Sim {
 pub fn Sim.new() -> Sim { Sim {} }
 
 /// The state of a job's vein.
-pub fn vein_state(stage: Stage) -> f32 {
-    match stage {
+pub fn vein_state(j: Job) -> f32 {
+    let sized = j.progress.fraction > 0.0 || j.progress.total_bytes > 0
+    match j.stage {
         .Looking => VEIN_SEEKING
         .Ready => VEIN_EMPTY
         .Queued => VEIN_STILL
-        .Downloading | .Converting => VEIN_FLOWING
-        .Paused => VEIN_STILL
+        .Downloading => if sized { VEIN_FLOWING } else { VEIN_UNSIZED }
+        .Converting => if j.progress.fraction > 0.0 { VEIN_CHURNING } else { VEIN_UNSIZED }
+        .Paused => VEIN_HELD
         .Done => VEIN_DONE
         .Failed | .Cancelled => VEIN_DEAD
     }
@@ -109,14 +116,15 @@ pub fn Sim.place(mut s: Sim, veins: [Vein], room: Room) {
 pub fn Sim.step(mut s: Sim, q: Queue, dt: f32, calm: bool) -> bool {
     s.clock += dt
     let moving = false
-    let pull = if calm { 1.0 } else { (dt * 7.0).min(1.0) }
     let seen: Map<u64, Stage> = Map.new()
     for j in q.jobs {
-        let want = j.progress.fraction.to_f32()
-        let have = s.shown.get(j.id) ?? (if j.stage is .Done { want } else { 0.0 })
-        let next = if (have - want).abs() < 0.0008 { want } else { have + (want - have) * pull }
-        if next != want { moving = true }
-        s.shown.insert(j.id, next)
+        let done = j.stage is .Done
+        let want = if done { 1.0 } else { j.progress.fraction.to_f32() }
+        // A download that was already finished when first seen has nothing to pour.
+        let surge = s.surges.get(j.id) ?? (if done { Surge.settled(1.0) } else { Surge {} })
+        if calm { surge.snap(want, done) } else { surge.step(want, done, dt) }
+        if !surge.rests(want, done) { moving = true }
+        s.surges.insert(j.id, surge)
         if j.stage is .Downloading | .Converting | .Looking { moving = true }
         // A download has just finished: light runs through its vein and a drop falls from its end.
         let before = s.was.get(j.id) ?? j.stage
@@ -195,7 +203,9 @@ pub fn Sim.look(s: Sim, veins: [Vein], calm: bool) -> Look {
     for i in 0..std.num.min<u64>(veins.len(), VEINS) {
         let x = veins[i]
         l.veins_a[i] = four(x.x, x.y, x.w, x.h)
-        l.veins_b[i] = four(s.shown.get(x.id) ?? x.fill, x.state, x.id.to_f32() * 1.37, s.flash.get(x.id) ?? 0.0)
+        let surge = s.surges.get(x.id) ?? Surge.settled(surge_limit(x.fill, x.state == VEIN_DONE))
+        l.veins_b[i] = four(surge.at, x.state, x.id.to_f32() * 1.37, s.flash.get(x.id) ?? 0.0)
+        l.veins_c[i] = four(surge.stretch(), surge.stir, if surge.speed < 0.0 { -1.0 } else { 1.0 }, 0.0)
     }
     for i in 0..4u64 {
         let d = s.drops[i]

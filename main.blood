@@ -14,7 +14,7 @@ pub fn veins_on_screen(scene: ui.Scene<Msg>, a: App) -> Vec<Vein> {
         let id = list.child("row").index(j.id).child("job").child("under").child("vein")
         if scene.rect_of(id) is .Some(r) {
             if r.y + r.h > TOP && r.y < a.h - FOOT {
-                out.push(Vein { x: r.x, y: r.y, w: r.w, h: r.h, fill: j.progress.fraction.to_f32(), state: vein_state(j.stage), id: j.id })
+                out.push(Vein { x: r.x, y: r.y, w: r.w, h: r.h, fill: j.progress.fraction.to_f32(), state: vein_state(j), id: j.id })
             }
         }
     }

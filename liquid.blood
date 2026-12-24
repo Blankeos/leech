@@ -19,6 +19,8 @@ pub struct Look {
     /// Per vein: `a` is x, y, width, height. `b` is how full, its state, its own clock, unused.
     veins_a: [Four; 10]
     veins_b: [Four; 10]
+    /// And `c`: how stretched the front is, how stirred the surface, which way it moves (1 or -1), unused.
+    veins_c: [Four; 10]
     /// The big drop of the empty window: x, y, size, on.
     hero: Four = Four {}
     /// Falling drops: x, y, radius, stretch.
@@ -29,7 +31,7 @@ pub struct Look {
 
 pub fn Look.still() -> Look {
     let none = Four {}
-    Look { veins_a: [none; 10], veins_b: [none; 10], drops: [none; 4], rings: [none; 3] }
+    Look { veins_a: [none; 10], veins_b: [none; 10], veins_c: [none; 10], drops: [none; 4], rings: [none; 3] }
 }
 
 priv fn value(f: Four) -> shader.V { shader.vf(4, f.x, f.y, f.z, f.w) }
@@ -43,6 +45,7 @@ pub fn Look.values(l: Look) -> Vec<shader.V> {
     for i in 0..VEINS {
         out.push(value(l.veins_a[i]))
         out.push(value(l.veins_b[i]))
+        out.push(value(l.veins_c[i]))
     }
     for d in l.drops { out.push(value(d)) }
     for r in l.rings { out.push(value(r)) }
