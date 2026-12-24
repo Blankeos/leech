@@ -32,7 +32,25 @@ download is a vein that fills, and the queue drains into a pool at the bottom of
 | ![Options](docs/shots/options.jpg) | ![Welcome](docs/shots/welcome.jpg) |
 | ![A playlist being picked from](docs/shots/playlist.jpg) | ![Settings](docs/shots/settings.jpg) |
 
-## Run it
+## Install with Homebrew
+
+```sh
+brew install --cask blankeos/tap/leech
+```
+
+This also installs ffmpeg, which does the merging, converting and trimming. Leech fetches yt-dlp itself on first run.
+
+### First launch
+
+Leech is not notarized by Apple, so macOS blocks it the first time. To allow it:
+
+1. Open Leech and close the warning.
+2. Go to **System Settings > Privacy & Security** and scroll down to **Security**.
+3. Click **Open Anyway** next to Leech.
+
+macOS asks again after each update. If you would rather not allow it, [build it yourself](#build-it-yourself).
+
+## Build it yourself
 
 You need macOS 15 or later on an Apple silicon Mac, the Xcode Command Line Tools, [Blood](https://github.com/anomalyco/blood) 0.0.20 and [just](https://github.com/casey/just).
 
@@ -41,7 +59,7 @@ just run      # from source
 just bundle   # builds dist/Leech.app
 ```
 
-ffmpeg does the merging, converting and trimming. If you do not have it: `brew install ffmpeg`. YouTube also wants a
+Without Homebrew's cask you need ffmpeg yourself: `brew install ffmpeg`. YouTube also wants a
 JavaScript runtime for the full list of formats; Leech uses deno, node or bun if one is installed.
 
 Links on the command line go straight into the queue, and `--leave` downloads them and quits:

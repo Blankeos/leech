@@ -9,7 +9,9 @@ A native Mac app that pulls video and audio off the web: a front end for yt-dlp,
 - `just shots`: renders the stills into `docs/shots` without opening a window. Look at them after every change to the layout or the liquid.
 - `just bundle`: builds `dist/Leech.app` and signs it ad hoc.
 - `just icon`: redraws `assets/icon.icns` and `docs/icon.png` from `scripts/icon.swift`.
-- `just tag [patch|minor|major]`: bumps the version in `package.blood`, updates `CHANGELOG.md`, commits and tags. From a clean `main` only. It does not push.
+- `just tag [patch|minor|major]`: bumps the version in `package.blood`, updates `CHANGELOG.md`, commits, tags and pushes. The tag starts the Release workflow, which publishes the zip and updates the cask in `blankeos/homebrew-tap` (it needs the repo secret `HOMEBREW_TAP_TOKEN`). From a clean `main` only.
+- `just publish`: publishes the checked-out tag from this Mac, when GitHub has no Mac runner free.
+- `just promo`: renders the promo film from `promo/`.
 
 Blood lives in `~/.blood/bin`; the justfile and the scripts add it to the PATH.
 
