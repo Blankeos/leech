@@ -4,7 +4,7 @@ namespace leech
 pub const TOP: f32 = 40.0
 pub const SIDE: f32 = 20.0
 pub const ROW: f32 = 60.0
-pub const VEIN: f32 = 8.0
+pub const VEIN: f32 = 14.0
 pub const FOOT: f32 = 64.0
 pub const PRESET_W: f32 = 176.0
 

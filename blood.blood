@@ -7,16 +7,16 @@ struct Params {
   view: vec4f,   // width, height, time, calm
   pool: vec4f,   // level 0..1, footer height, top and bottom of the list
   hero: vec4f,   // the big drop of the empty window: x, y, size, on
-  v0a: vec4f, v0b: vec4f,   // a: x, y, width, height. b: fill, state, own clock, flash
-  v1a: vec4f, v1b: vec4f,
-  v2a: vec4f, v2b: vec4f,
-  v3a: vec4f, v3b: vec4f,
-  v4a: vec4f, v4b: vec4f,
-  v5a: vec4f, v5b: vec4f,
-  v6a: vec4f, v6b: vec4f,
-  v7a: vec4f, v7b: vec4f,
-  v8a: vec4f, v8b: vec4f,
-  v9a: vec4f, v9b: vec4f,
+  v0a: vec4f, v0b: vec4f, v0c: vec4f,   // a: x, y, width, height. b: front, state, own clock, flash. c: stretch, stir, direction
+  v1a: vec4f, v1b: vec4f, v1c: vec4f,
+  v2a: vec4f, v2b: vec4f, v2c: vec4f,
+  v3a: vec4f, v3b: vec4f, v3c: vec4f,
+  v4a: vec4f, v4b: vec4f, v4c: vec4f,
+  v5a: vec4f, v5b: vec4f, v5c: vec4f,
+  v6a: vec4f, v6b: vec4f, v6c: vec4f,
+  v7a: vec4f, v7b: vec4f, v7c: vec4f,
+  v8a: vec4f, v8b: vec4f, v8c: vec4f,
+  v9a: vec4f, v9b: vec4f, v9c: vec4f,
   d0: vec4f,     // a falling drop: x, y, radius, stretch
   d1: vec4f,
   d2: vec4f,
@@ -42,74 +42,107 @@ fn tube(p: vec2f, a: vec4f) -> f32 {
   return length(p - c) - r;
 }
 
-// One vein: a glass tube, and in it blood up to where the download has got to.
-fn vein(p: vec2f, a: vec4f, b: vec4f, base: vec3f) -> vec3f {
+// One vein: a glass channel, and through it a beam of blood. The beam is thin where it leads and
+// swells to the full height of the channel behind, with a surface that is never quite level.
+fn vein(p: vec2f, a: vec4f, b: vec4f, c: vec4f, base: vec3f) -> vec3f {
   if (a.z <= 0.0 || p.y < a.y - 26.0 || p.y > a.y + a.w + 30.0) {
     return base;
   }
-  let t = params.view.z;
   let calm = params.view.w;
+  let t = params.view.z * (1.0 - calm);
   let state = b.y;
   let r = a.w * 0.5;
   let d = tube(p, a);
-  let flowing = f32(state > 0.5 && state < 1.5) * (1.0 - calm);
-  let seeking = f32(state > 4.5);
+  let pouring = f32(state > 0.5 && state < 1.5);
+  let still = f32(state > 1.5 && state < 2.5);
   let done = f32(state > 2.5 && state < 3.5);
   let dead = f32(state > 3.5 && state < 4.5);
-  let still = f32(state > 1.5 && state < 2.5);
+  let seeking = f32(state > 4.5 && state < 5.5);
+  let unsized = f32(state > 5.5 && state < 6.5);
+  let churning = f32(state > 6.5 && state < 7.5);
+  let held = f32(state > 7.5);
+  let flowing = (pouring + churning) * (1.0 - calm);
+  let stretch = c.x * (1.0 - calm);
+  let stir = c.y * (1.0 - calm);
 
-  // Where the liquid ends: a rounded front that breathes while it flows.
-  let front = a.x + r + (a.z - a.w) * clamp(b.x, 0.0, 1.0) + sin(t * 2.3 + b.z) * 0.8 * flowing;
-  let along = p.x - front;
-  let v = (p.y - a.y - r) / r;
-  let bulge = sqrt(max(1.0 - v * v, 0.0)) * r * 0.9;
-  var wet = smoothstep(0.75, -0.75, along - bulge + r * 0.55);
-  wet *= f32(b.x > 0.002);
+  // Where the beam leads, and how far behind that point it takes to swell to full height.
+  let front = a.x + r + (a.z - a.w) * clamp(b.x, 0.0, 1.0);
+  let behind = front - p.x;
+  let reach = mix(a.w * 1.6, a.w * 11.0, stretch) * (1.0 - 0.8 * done) * (1.0 - 0.55 * held);
+  let rise = clamp(behind / reach, 0.0, 1.0);
+  let nose = sqrt(max(1.0 - (1.0 - rise) * (1.0 - rise), 0.0));
+  // The surface: slow swells that travel with the flow, and a sharper chop while it surges.
+  let travel = t * (26.0 + 60.0 * stretch) * c.z;
+  let swell_top = gnoise(vec2f((p.x - travel) * 0.045, b.z));
+  let swell_low = gnoise(vec2f((p.x - travel * 0.8) * 0.052, b.z + 7.3));
+  let chop = sin((p.x - travel * 1.9) * 0.21 + b.z) * stir;
+  let alive = flowing * (0.16 + 0.2 * stir) + still * 0.05 + held * 0.05 + dead * 0.1;
+  let body = 1.0 - (0.1 * flowing + 0.04 * held) * (1.0 - done);
+  let up = r * nose * clamp(body + alive * (swell_top + 0.35 * chop), 0.0, 1.0);
+  let down = r * nose * clamp(body + 0.08 + alive * 0.6 * (swell_low - 0.3 * chop), 0.0, 1.0);
+  let mid = a.y + r;
+  let v = (p.y - mid) / r;
+  let edge = max(p.y - (mid + down), (mid - up) - p.y);
+  var wet = smoothstep(0.7, -0.7, edge) * f32(behind > 0.0) * f32(b.x > 0.002);
 
-  // Looking: nothing is known yet, so a bead of blood runs up and down the tube.
-  let ping = abs(fract(t * 0.42 + b.z * 0.13) * 2.0 - 1.0);
+  // Nobody knows how much there is: beads of blood run through, one after another.
+  let beads = smoothstep(0.55, 0.9, sin((p.x - a.x - t * 64.0) * 0.05 + b.z) * 0.5 + 0.5);
+  let bead_edge = abs(v) - (0.25 + 0.6 * beads);
+  wet = max(wet, smoothstep(0.12, -0.12, bead_edge) * beads * unsized);
+  // Looking: one bead runs up and down the channel.
+  let ping = abs(fract(params.view.z * 0.42 + b.z * 0.13) * 2.0 - 1.0);
   let bead_x = a.x + r + (a.z - a.w) * (ping * ping * (3.0 - 2.0 * ping));
-  let bead = smoothstep(a.w * 2.6, 0.0, abs(p.x - bead_x)) * seeking;
+  let bead = smoothstep(a.w * 1.5, 0.0, abs(p.x - bead_x)) * smoothstep(0.95, 0.5, abs(v)) * seeking;
   wet = max(wet, bead * (1.0 - calm * 0.5));
 
   var col = base;
-  // Light from a flowing vein falls on what is around it.
-  let lit = smoothstep(0.0, 1.0, wet) * (flowing * 0.85 + seeking * 0.5 + done * 0.22);
-  let near = max(-along, 0.0);
-  let glow = exp(-max(d, 0.0) * 0.16) * smoothstep(-30.0, 0.0, -max(along, 0.0)) * (0.5 + 0.5 * smoothstep(0.0, 60.0, near + 20.0));
-  col += vec3f(0.34, 0.012, 0.03) * glow * lit * (0.75 + 0.25 * sin(t * 2.3 + b.z));
+  // Light from a flowing vein falls on what is around it, most of all at the front.
+  let lit = flowing * 0.85 + seeking * 0.5 + done * 0.22 + unsized * 0.5 * (1.0 - calm);
+  let reach_glow = smoothstep(-34.0, 0.0, behind) * (0.45 + 0.55 * smoothstep(90.0, 0.0, behind));
+  let glow = exp(-max(d, 0.0) * 0.16) * mix(reach_glow, 0.5 + 0.5 * beads, unsized + seeking);
+  col += vec3f(0.34, 0.012, 0.03) * glow * lit * (0.75 + 0.25 * sin(t * 2.3 + b.z)) * f32(b.x > 0.002 || unsized + seeking > 0.5);
+
+  // Paused: a clamp sits on the channel just ahead of the blood.
+  let clamp_x = front + r + 5.0;
+  let grip = smoothstep(1.9, 0.9, abs(p.x - clamp_x)) * smoothstep(r + 3.5, r + 2.5, abs(p.y - mid)) * held;
+  col = mix(col, vec3f(0.6, 0.53, 0.52), grip * 0.9);
 
   if (d > 1.0) {
     return col;
   }
-  // The glass: a dark channel with a lit lower lip.
-  var glass = vec3f(0.058, 0.02, 0.026) + vec3f(0.05, 0.02, 0.022) * smoothstep(0.2, 1.0, v);
-  glass += vec3f(0.07, 0.035, 0.035) * smoothstep(-2.0, 0.0, d) * smoothstep(-0.2, 1.0, v);
+  // The glass: a dark channel with a lit lower lip and a thin rim, so the container reads when empty.
+  var glass = vec3f(0.05, 0.017, 0.022) + vec3f(0.04, 0.016, 0.018) * smoothstep(0.2, 1.0, v);
+  glass += vec3f(0.085, 0.04, 0.04) * smoothstep(-1.6, 0.0, d) * (0.45 + 0.55 * smoothstep(-0.2, 1.0, v));
 
   // The blood: thick in the middle, a bright line where the light lands, slow streaks going by.
-  let n = sqrt(max(1.0 - v * v, 0.0));
+  let thick = max(up + down, 0.001);
+  let w = clamp((p.y - (mid - up)) / thick * 2.0 - 1.0, -1.0, 1.0);
+  let n = sqrt(max(1.0 - w * w, 0.0));
   var blood = mix(FRESH, BODY, smoothstep(0.15, 1.0, n));
-  blood = mix(blood, DEEP, smoothstep(0.1, 1.0, v) * 0.75);
-  let drift = t * 34.0 * flowing;
-  let streak = gnoise(vec2f((p.x - drift) * 0.035, v * 1.4 + b.z));
+  blood = mix(blood, DEEP, smoothstep(0.1, 1.0, w) * 0.75);
+  let drift = t * 34.0 * (pouring + churning + unsized);
+  let streak = gnoise(vec2f((p.x - drift) * 0.035, w * 1.4 + b.z));
   blood *= 0.86 + 0.3 * streak;
-  let shine = smoothstep(0.34, 0.0, abs(v + 0.42)) * (0.55 + 0.45 * gnoise(vec2f((p.x - drift * 0.6) * 0.02, b.z)));
+  let shine = smoothstep(0.34, 0.0, abs(w + 0.45)) * (0.55 + 0.45 * gnoise(vec2f((p.x - drift * 0.6) * 0.02, b.z)));
   blood += vec3f(1.0, 0.78, 0.74) * shine * 0.55;
-  // The front itself is the brightest part: that is where the eye should go.
-  blood += vec3f(0.5, 0.1, 0.08) * smoothstep(a.w * 3.0, 0.0, -along + bulge) * flowing;
+  // The leading tongue is the brightest part: that is where the eye should go.
+  blood += vec3f(0.55, 0.12, 0.09) * smoothstep(reach * 1.1, 0.0, behind) * flowing;
   // A wave of light runs through when a download finishes.
   blood += vec3f(0.9, 0.5, 0.45) * b.w * smoothstep(60.0, 0.0, abs(p.x - a.x - a.z * (1.0 - b.w)));
+  // Converting: the blood froths, pale bands turning over in it.
+  let froth = sin((p.x - a.x) * 0.16 + w * 2.4 - t * 5.0) * 0.5 + 0.5;
+  blood = mix(blood, vec3f(1.0, 0.6, 0.55), churning * (0.12 + 0.38 * froth * froth));
 
   // Waiting or paused: the same blood, gone dull. Dead: dried brown, cracked.
   let dull = dot(blood, vec3f(0.5, 0.3, 0.2));
-  blood = mix(blood, vec3f(dull * 0.9 + 0.05, dull * 0.22, dull * 0.24), still * 0.62);
-  let crack = smoothstep(0.08, 0.0, abs(gnoise(vec2f(p.x * 0.09, v * 0.8 + b.z)) - 0.02));
+  blood = mix(blood, vec3f(dull * 0.9 + 0.05, dull * 0.22, dull * 0.24), (still + held) * 0.62);
+  let crack = smoothstep(0.08, 0.0, abs(gnoise(vec2f(p.x * 0.09, w * 0.8 + b.z)) - 0.02));
   let dried = vec3f(0.2, 0.075, 0.06) * (0.8 + 0.3 * streak) * (1.0 - 0.6 * crack);
   blood = mix(blood, dried, dead);
   blood = mix(blood, blood * vec3f(0.78, 0.7, 0.72), done * 0.35);
 
   let inside = mix(glass, blood, wet);
-  return mix(col, inside, smoothstep(1.0, 0.0, d));
+  return mix(mix(col, inside, smoothstep(1.0, 0.0, d)), vec3f(0.6, 0.53, 0.52), grip * 0.9);
 }
 
 fn ripple(x: f32, r: vec4f) -> f32 {
@@ -171,16 +204,16 @@ fn shade(uv: vec2f, px: vec2f) -> vec4f {
   // Veins only show inside the list.
   let listed = smoothstep(params.pool.z - 1.0, params.pool.z + 6.0, p.y) * smoothstep(params.pool.w + 1.0, params.pool.w - 6.0, p.y);
   var veins = col;
-  veins = vein(p, params.v0a, params.v0b, veins);
-  veins = vein(p, params.v1a, params.v1b, veins);
-  veins = vein(p, params.v2a, params.v2b, veins);
-  veins = vein(p, params.v3a, params.v3b, veins);
-  veins = vein(p, params.v4a, params.v4b, veins);
-  veins = vein(p, params.v5a, params.v5b, veins);
-  veins = vein(p, params.v6a, params.v6b, veins);
-  veins = vein(p, params.v7a, params.v7b, veins);
-  veins = vein(p, params.v8a, params.v8b, veins);
-  veins = vein(p, params.v9a, params.v9b, veins);
+  veins = vein(p, params.v0a, params.v0b, params.v0c, veins);
+  veins = vein(p, params.v1a, params.v1b, params.v1c, veins);
+  veins = vein(p, params.v2a, params.v2b, params.v2c, veins);
+  veins = vein(p, params.v3a, params.v3b, params.v3c, veins);
+  veins = vein(p, params.v4a, params.v4b, params.v4c, veins);
+  veins = vein(p, params.v5a, params.v5b, params.v5c, veins);
+  veins = vein(p, params.v6a, params.v6b, params.v6c, veins);
+  veins = vein(p, params.v7a, params.v7b, params.v7c, veins);
+  veins = vein(p, params.v8a, params.v8b, params.v8c, veins);
+  veins = vein(p, params.v9a, params.v9b, params.v9c, veins);
   col = mix(col, veins, listed);
 
   // Everything that is free liquid: the pool, the drops in the air, the big drop.
