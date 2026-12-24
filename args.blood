@@ -109,6 +109,16 @@ priv fn delivery(r: Recipe) -> str {
     }
 }
 
+/// What yt-dlp may rewrap into `wrap` without touching the streams. A file whose streams the
+/// container cannot hold (Theora in an .ogv, say) is left as it came, so the job does not fail.
+priv fn remux_rule(wrap: str) -> str {
+    match wrap {
+        "mkv" => "mkv"
+        "mp4" | "mov" => "mov>${wrap}/mp4>${wrap}/m4v>${wrap}/3gp>${wrap}"
+        _ => ""
+    }
+}
+
 priv fn push_video(mut a: Vec<str>, r: Recipe) {
     a.push("-f")
     a.push("bv*+ba/b")
@@ -122,8 +132,11 @@ priv fn push_video(mut a: Vec<str>, r: Recipe) {
         a.push("--merge-output-format")
         a.push(wrap.clone())
         if !wrap.contains("/") {
-            a.push("--remux-video")
-            a.push(wrap)
+            let rule = remux_rule(wrap)
+            if !rule.is_empty() {
+                a.push("--remux-video")
+                a.push(rule)
+            }
         }
     }
 }

@@ -215,8 +215,12 @@ test "the container is used for merging and remuxing" {
     for c in [(Container.Mp4, "mp4"), (Container.Mov, "mov"), (Container.Mkv, "mkv"), (Container.Webm, "webm")] {
         let a = args_for(Recipe { container: c.0 })
         assert pair(a, "--merge-output-format", c.1)
-        assert pair(a, "--remux-video", c.1)
     }
+    assert pair(args_for(Recipe { container: .Mkv }), "--remux-video", "mkv")
+    assert pair(args_for(Recipe { container: .Mp4 }), "--remux-video", "mov>mp4/mp4>mp4/m4v>mp4/3gp>mp4")
+    assert pair(args_for(Recipe { container: .Mov }), "--remux-video", "mov>mov/mp4>mov/m4v>mov/3gp>mov")
+    // A WebM cannot hold most streams, so nothing is rewrapped into one.
+    assert !arg_has(args_for(Recipe { container: .Webm }), "--remux-video")
     let auto = args_for(Recipe {})
     assert !arg_has(auto, "--merge-output-format") && !arg_has(auto, "--remux-video")
 }
@@ -238,7 +242,7 @@ test "yt-dlp is never asked to re-encode the picture" {
 
 test "a download that ffmpeg will redo arrives in a container that holds anything" {
     assert pair(args_for(Recipe { encode: .H264 }), "--merge-output-format", "mp4")
-    assert pair(args_for(Recipe { encode: .Hevc, container: .Mov }), "--remux-video", "mp4")
+    assert pair(args_for(Recipe { encode: .Hevc, container: .Mov }), "--remux-video", "mov>mp4/mp4>mp4/m4v>mp4/3gp>mp4")
     assert pair(args_for(Recipe { encode: .H264, container: .Mkv }), "--merge-output-format", "mkv")
     assert pair(args_for(Recipe { encode: .ProResProxy, container: .Mov }), "--merge-output-format", "mkv")
     assert pair(args_for(Recipe { encode: .ProRes422 }), "--remux-video", "mkv")
