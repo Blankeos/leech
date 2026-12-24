@@ -111,8 +111,8 @@ fn vein(p: vec2f, a: vec4f, b: vec4f, c: vec4f, base: vec3f) -> vec3f {
     return col;
   }
   // The glass: a dark channel with a lit lower lip and a thin rim, so the container reads when empty.
-  var glass = vec3f(0.05, 0.017, 0.022) + vec3f(0.04, 0.016, 0.018) * smoothstep(0.2, 1.0, v);
-  glass += vec3f(0.085, 0.04, 0.04) * smoothstep(-1.6, 0.0, d) * (0.45 + 0.55 * smoothstep(-0.2, 1.0, v));
+  var glass = vec3f(0.07, 0.026, 0.032) + vec3f(0.045, 0.018, 0.02) * smoothstep(0.2, 1.0, v);
+  glass += vec3f(0.14, 0.066, 0.066) * smoothstep(-1.6, 0.0, d) * (0.45 + 0.55 * smoothstep(-0.2, 1.0, v));
 
   // The blood: thick in the middle, a bright line where the light lands, slow streaks going by.
   let thick = max(up + down, 0.001);
@@ -131,7 +131,7 @@ fn vein(p: vec2f, a: vec4f, b: vec4f, c: vec4f, base: vec3f) -> vec3f {
   blood += vec3f(0.9, 0.5, 0.45) * b.w * smoothstep(60.0, 0.0, abs(p.x - a.x - a.z * (1.0 - b.w)));
   // Converting: the blood froths, pale bands turning over in it.
   let froth = sin((p.x - a.x) * 0.16 + w * 2.4 - t * 5.0) * 0.5 + 0.5;
-  blood = mix(blood, vec3f(1.0, 0.6, 0.55), churning * (0.12 + 0.38 * froth * froth));
+  blood = mix(blood, vec3f(1.0, 0.6, 0.55), churning * (0.1 + 0.22 * froth * froth));
 
   // Waiting or paused: the same blood, gone dull. Dead: dried brown, cracked.
   let dull = dot(blood, vec3f(0.5, 0.3, 0.2));
