@@ -93,7 +93,7 @@ priv fn words_for(kind: FaultKind) -> (str, str) {
         .NoFfmpeg => ("ffmpeg missing", "Install ffmpeg in Settings to merge and convert.")
         .Unsupported => ("Link not supported", "yt-dlp can't download from this page.")
         .NotLive => ("Not live yet", "Try again when the stream starts.")
-        .NoSound => ("No sound in this video", "It has no sound to save. Pick a video preset instead.")
+        .NoSound => ("No sound here", "This video has no sound to save; pick a video preset.")
         .Unknown => ("Download failed", "yt-dlp stopped without saying why.")
     }
 }
