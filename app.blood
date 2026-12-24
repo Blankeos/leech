@@ -122,6 +122,8 @@ pub struct App {
     calm: bool = false
     image: ui.ImageId = ui.ImageId.none()
     thumbs: Map<u64, ui.ImageId> = Map.new()
+    /// The app's logo, once loaded.
+    logo: ui.ImageId = ui.ImageId.none()
     /// The preset being renamed in Settings, and the name as typed.
     editing: u64 = 9999
     name_text: str = ""

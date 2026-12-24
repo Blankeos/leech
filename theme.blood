@@ -242,3 +242,10 @@ pub fn menu_item<Msg>(mut v: ui.View<Msg>, ix: u64, name: str, note: str, on: bo
         }
     }
 }
+
+/// The app's logo in a square of `side` points. Draws nothing until it has loaded.
+pub fn logo_mark<Msg>(mut v: ui.View<Msg>, key: str, image: ui.ImageId, side: f32) {
+    if image == ui.ImageId.none() { return }
+    v.image(key, ui.Size { w: side, h: side }, image.clone())
+    v.describe(0u8, "Leech")
+}

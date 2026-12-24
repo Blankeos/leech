@@ -11,6 +11,7 @@ pub const PRESET_W: f32 = 176.0
 priv fn bar(mut v: ui.View<Msg>, a: App) {
     v.row("bar", ui.Box { gap: 10.0, align: .Start, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
         let fs = ui.Style { radius: 12.0, pad: ui.Insets.xy(14.0, 11.0), font: face(15.0, ui.FACE_REGULAR), ..input_style() }
+        logo_mark(mut v, "logo", a.logo, 44.0)
         v.field("url", "Paste a link", a.url, ui.FieldSpec { h: .Fixed { pt: 44.0 }, style: v.style(fs) }) { move s => Msg.Typed(s) }
         v.col("preset", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             let label = if a.tweaked { "${a.draft.name} (tweaked)" } else { a.draft.name.clone() }

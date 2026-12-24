@@ -33,7 +33,7 @@ pub fn demo() -> App {
     app
 }
 
-priv fn snap(mut sh: ui.Window, liquid: Liquid, mut scene: ui.Scene<Msg>, a: App, mut sim: Sim, file: str) -> bool needs { ui.WindowHost, ui.MacUnsafeHost, Gpu } {
+priv fn snap(mut sh: ui.Window, liquid: Liquid, mut scene: ui.Scene<Msg>, a: App, mut sim: Sim, file: str) -> bool needs { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Net } {
     // Twice: the first pass lays the rows out, the second draws the liquid under where they landed.
     for pass in 0..2u64 {
         let _ = sim.step(a.q, 0.5, true)
@@ -51,14 +51,16 @@ priv fn snap(mut sh: ui.Window, liquid: Liquid, mut scene: ui.Scene<Msg>, a: App
     sh.screenshot(file)
 }
 
-pub fn shots(dir: str) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu } {
+pub fn shots(dir: str) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Net } {
     let .Some(liquid) = Liquid.open() else { return 3 }
     let sh = ui.Window.open(WIDTH, HEIGHT, "Leech", .Dark, ui.SurfaceMode.Headless {})
     if !sh.is_open() { return 2 }
     defer sh.close()
     let scene = ui.Scene.open<Msg>(4096, WIDTH, HEIGHT)
     let sim = Sim.new()
+    let logo = load_logo(mut sh)
     let a = demo()
+    a.logo = logo.clone()
     if !snap(mut sh, liquid, mut scene, a, mut sim, "${dir}/queue.png") { return 5 }
     a.menu = "preset"
     if !snap(mut sh, liquid, mut scene, a, mut sim, "${dir}/presets.png") { return 5 }
@@ -97,6 +99,7 @@ pub fn shots(dir: str) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu } {
     a.sheet = .None
     let b = App.new(Settings { folder: "/Users/you/Movies/Leech" }, presets(), Queue.new(3))
     b.image = ui.ImageId.external(SLOT)
+    b.logo = logo.clone()
     let sim2 = Sim.new()
     if !snap(mut sh, liquid, mut scene, b, mut sim2, "${dir}/empty.png") { return 5 }
     b.first = true
