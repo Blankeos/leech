@@ -28,6 +28,10 @@ shots: build
 bundle:
     scripts/bundle.sh
 
+[doc('Render the promo film to dist/leech-promo.mp4')]
+promo:
+    scripts/promo.sh
+
 [doc('Redraw the app icon')]
 icon:
     scripts/icon.sh
