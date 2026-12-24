@@ -754,6 +754,9 @@ test "a constant frame rate forces a picture encode at a standard rate" {
     let pro = convert(Recipe { encode: .ProResProxy, constant_fps: true }, probe("h264", "aac"), "/dl/a.mkv")
     assert pair(pro, "-fps_mode", "cfr") && pair(pro, "-r", "30")
     assert !arg_has(convert(Recipe { encode: .ProResProxy }, probe("h264", "aac"), "/dl/a.mkv"), "-fps_mode")
+    // An odd width is trimmed to an even one whenever the picture is encoded, and left alone when it is copied.
+    assert pair(a, "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2") && pair(pro, "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2")
+    assert !arg_has(convert(Recipe { encode: .H264 }, probe("h264", "mp3"), "/dl/a.mkv"), "-vf")
 }
 
 test "odd frame rates snap to the nearest standard one" {

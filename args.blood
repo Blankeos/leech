@@ -638,6 +638,11 @@ pub fn convert_args(r: Recipe, p: Probe, input: str, output: str) -> Option<Vec<
     a.push("-map_chapters")
     a.push("0")
 
+    if encode_picture {
+        // These encoders refuse an odd width or height, and some sites serve one (853 by 480).
+        a.push("-vf")
+        a.push("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+    }
     a.push("-c:v")
     if !encode_picture {
         a.push("copy")
