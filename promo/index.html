@@ -1,0 +1,247 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Leech promo</title>
+<style>html,body{margin:0;background:#0e0608}canvas{display:block}</style>
+<canvas id="c" width="1920" height="1080"></canvas>
+<script>
+// The whole film is drawn from a frame number, so any frame can be rendered alone.
+// Assets come from a folder given as ?assets=: logo.png, options.jpg, playlist.jpg, film/fNNN.jpg.
+const FPS = 30, TOTAL = 780, W = 1920, H = 1080;
+const NIGHT = '#0e0608', BLOOD = '#cc1c30', EMBER = '#ff8470', BONE = '#f4ebdd';
+const MONO = '"SF Mono", Menlo, monospace';
+const HEAD = '"HelveticaNeue-CondensedBlack", "Helvetica Neue", Impact, sans-serif';
+const TEXT = '-apple-system, "Helvetica Neue", sans-serif';
+const assets = new URLSearchParams(location.search).get('assets') || 'assets';
+const ctx = document.getElementById('c').getContext('2d');
+const images = {};
+function load(name) {
+  if (images[name]) return images[name];
+  const p = new Promise((done) => { const i = new Image(); i.onload = () => done(i); i.onerror = () => done(null); i.src = `${assets}/${name}`; });
+  images[name] = p; return p;
+}
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ease = (x) => { x = clamp(x); return 1 - Math.pow(1 - x, 3); };
+const inout = (x) => { x = clamp(x); return x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
+const span = (t, a, b) => clamp((t - a) / (b - a));
+const bone = (a) => `rgba(244,235,221,${a})`;
+
+// Chapters: [start second, label]. A wipe covers each change.
+const CH = [[0, 'ONE LINK AT A TIME'], [4.0, 'A YT-DLP APP FOR MAC'], [8.7, 'THE QUEUE'], [17.5, 'PRESETS AND KNOBS'], [22.0, 'OPEN SOURCE']];
+const chapterAt = (t) => { let n = 0; for (let i = 0; i < CH.length; i++) if (t >= CH[i][0]) n = i; return n; };
+
+function type(text, x, y, t, start, rate, font, color) {
+  ctx.font = font; ctx.fillStyle = color; ctx.textBaseline = 'alphabetic';
+  const n = Math.floor(clamp((t - start) * rate, 0, text.length));
+  const shown = text.slice(0, n);
+  ctx.fillText(shown, x, y);
+  return { w: ctx.measureText(shown).width, done: n >= text.length, started: t >= start };
+}
+
+function hud(t, logo) {
+  const n = chapterAt(t);
+  ctx.save();
+  if (logo) ctx.drawImage(logo, 44, 28, 44, 44);
+  ctx.font = `700 17px ${MONO}`; ctx.fillStyle = BONE; ctx.textBaseline = 'middle';
+  ctx.fillText('LEECH', 96, 51);
+  ctx.font = `500 14px ${MONO}`; ctx.fillStyle = bone(.45);
+  ctx.fillText(CH[n][1], 200, 51);
+  ctx.textAlign = 'right'; ctx.fillStyle = bone(.8); ctx.font = `600 15px ${MONO}`;
+  ctx.fillText(`0${n + 1}  /  05`, W - 56, 51);
+  // The ruler along the bottom, with a playhead.
+  const y = H - 62, x0 = 56, x1 = W - 56;
+  ctx.fillStyle = bone(.12);
+  for (let i = 0; i <= 130; i++) { const x = x0 + (x1 - x0) * i / 130; ctx.fillRect(x, y + (i % 5 ? 3 : 0), 1.5, i % 5 ? 4 : 10); }
+  const px = x0 + (x1 - x0) * t / (TOTAL / FPS);
+  ctx.fillStyle = BLOOD; ctx.fillRect(px - 1.5, y - 8, 3, 22);
+  const s = Math.floor(t), f = Math.floor((t - s) * FPS);
+  ctx.font = `500 14px ${MONO}`; ctx.fillStyle = bone(.55);
+  ctx.fillText(`00:${String(s).padStart(2, '0')}:${String(f).padStart(2, '0')}`, x1, y + 34);
+  ctx.restore();
+}
+
+// A sheet of blood that crosses the frame in stepped bands. p goes 0 to 1; the change of scene hides at .5.
+function wipe(p) {
+  if (p <= 0 || p >= 1) return;
+  const bands = 9, top = 96, bottom = H - 96, bh = (bottom - top) / bands;
+  for (let i = 0; i < bands; i++) {
+    const lag = (Math.sin(i * 12.9898) * 43758.5453 % 1 + 1) % 1 * .22;
+    const a = inout(span(p, lag * .5, .5 + lag * .5));
+    const b = inout(span(p, .5 + lag * .5, 1));
+    const x0 = 56 + (W - 112) * b, x1 = 56 + (W - 112) * a;
+    ctx.fillStyle = i === 4 ? '#f23355' : BLOOD;
+    ctx.fillRect(x0, top + i * bh - .5, Math.max(0, x1 - x0), bh + 1);
+  }
+}
+
+function highlight(text, x, y, font, on) {
+  ctx.font = font; const w = ctx.measureText(text).width;
+  if (on > 0) { ctx.fillStyle = BLOOD; ctx.fillRect(x - 12, y - 62, (w + 24) * ease(on), 80); }
+  ctx.fillStyle = on > .5 ? NIGHT : BONE; ctx.fillText(text, x, y);
+}
+
+function scene1(t) {
+  const f = `700 64px ${MONO}`;
+  const a = type('EDITORS PULL FOOTAGE ALL DAY.', 110, 330, t, .25, 26, f, BONE);
+  const b = type('ONE LINK ', 110, 430, t, 1.5, 26, f, BONE);
+  if (b.done) {
+    const rest = 'AT A TIME.';
+    const n = Math.floor(clamp((t - 1.95) * 26, 0, rest.length));
+    highlight(rest.slice(0, n), 110 + b.w, 430, f, span(t, 2.45, 2.75));
+  }
+  const cur = Math.floor(t * 3) % 2 === 0;
+  if (cur && t < 2.4) { ctx.fillStyle = BLOOD; ctx.fillRect(110 + (b.started ? b.w + (b.done ? ctx.measureText('AT A TIME.'.slice(0, Math.floor(clamp((t - 1.95) * 26, 0, 10)))).width : 0) : a.w) + 8, (b.started ? 430 : 330) - 54, 26, 62); }
+  // A row of links waiting, one being worked on.
+  const y = 640, n = 46, at = Math.floor(t * 2.2) % n;
+  for (let i = 0; i < n; i++) {
+    const x = 110 + i * 37;
+    ctx.fillStyle = i < at ? 'rgba(204,28,48,.55)' : i === at ? BLOOD : bone(.13);
+    ctx.fillRect(x, y, 27, 46);
+  }
+  ctx.font = `500 18px ${MONO}`; ctx.fillStyle = bone(.4);
+  ctx.fillText(`${String(at).padStart(2, '0')} OF ${n} LINKS`, 110, y + 92);
+}
+
+const scratch = document.createElement('canvas');
+function drawLogo(logo, x, y, size, rise, t) {
+  if (!logo) return;
+  // The logo is uncovered from the bottom by a rising, waving surface, like a glass being filled,
+  // and starts out drenched: the red drains off it as the level reaches the top.
+  scratch.width = size; scratch.height = size;
+  const s = scratch.getContext('2d');
+  s.clearRect(0, 0, size, size); s.globalCompositeOperation = 'source-over'; s.drawImage(logo, 0, 0, size, size);
+  s.globalCompositeOperation = 'source-atop'; s.fillStyle = `rgba(204,28,48,${.9 * (1 - ease(rise))})`; s.fillRect(0, 0, size, size);
+  ctx.save();
+  const calm = 1 - ease(rise), level = y + size - size * 1.08 * ease(rise);
+  const edge = (i) => level + Math.sin(i * .55 + t * 7) * 10 * calm + Math.sin(i * .21 - t * 4) * 6 * calm;
+  ctx.beginPath(); ctx.moveTo(x - 20, y + size + 20);
+  for (let i = 0; i <= 40; i++) ctx.lineTo(x - 20 + (size + 40) * i / 40, edge(i));
+  ctx.lineTo(x + size + 20, y + size + 20); ctx.closePath(); ctx.clip();
+  ctx.drawImage(scratch, x, y);
+  ctx.restore();
+  if (rise > 0 && rise < 1) {
+    ctx.strokeStyle = `rgba(255,132,112,${.9 * calm})`; ctx.lineWidth = 3; ctx.beginPath();
+    for (let i = 5; i <= 35; i++) { const px = x - 20 + (size + 40) * i / 40; i === 5 ? ctx.moveTo(px, edge(i)) : ctx.lineTo(px, edge(i)); }
+    ctx.stroke();
+  }
+}
+
+function scene2(t, logo) {
+  const k = ease(span(t, .15, .7));
+  ctx.fillStyle = BLOOD; ctx.fillRect(110, 250, 92 * k, 34);
+  ctx.font = `700 19px ${MONO}`; ctx.fillStyle = NIGHT; if (k > .9) ctx.fillText('v0.1.0', 122, 274);
+  ctx.font = `400 250px ${HEAD}`; ctx.fillStyle = BONE;
+  ctx.save(); ctx.beginPath(); ctx.rect(100, 290, 1000 * ease(span(t, .1, .8)), 260); ctx.clip();
+  ctx.fillText('LEECH', 104, 500); ctx.restore();
+  ctx.globalAlpha = ease(span(t, .7, 1.2));
+  ctx.font = `600 40px ${TEXT}`; ctx.fillStyle = BONE;
+  ctx.fillText('Paste links. Get edit-ready files.', 110, 585);
+  ctx.globalAlpha = ease(span(t, 1.1, 1.6));
+  ctx.strokeStyle = bone(.25); ctx.lineWidth = 1.5; ctx.strokeRect(110, 630, 640, 50);
+  ctx.font = `500 18px ${MONO}`; ctx.fillStyle = bone(.7);
+  ctx.fillText('WRITTEN IN BLOOD  ·  DRIVES YT-DLP  ·  MIT', 130, 662);
+  ctx.globalAlpha = 1;
+  drawLogo(logo, 1210, 200, 560, span(t, .35, 1.9), t);
+}
+
+const STEPS = [[170, 'paste: 3 links'], [190, 'look up: titles, lengths'], [235, 'download all'], [245, '3 at once, the rest wait'], [262, 'add one more: audio wav'], [330, 'convert: prores proxy'], [380, 'done: files on disk']];
+
+function frameBox(x, y, w, h) {
+  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.7)'; ctx.shadowBlur = 60; ctx.shadowOffsetY = 24;
+  ctx.fillStyle = NIGHT; ctx.beginPath(); ctx.roundRect(x, y, w, h, 18); ctx.fill(); ctx.restore();
+  ctx.save(); ctx.beginPath(); ctx.roundRect(x, y, w, h, 18); ctx.clip();
+}
+function frameEdge(x, y, w, h) {
+  ctx.restore(); ctx.strokeStyle = bone(.16); ctx.lineWidth = 1.5; ctx.beginPath(); ctx.roundRect(x, y, w, h, 18); ctx.stroke();
+}
+
+async function scene3(t) {
+  // Real frames drawn by the app, played a little faster than life.
+  const ff = Math.min(470, Math.floor(150 + t * FPS * 1.3));
+  const img = await load(`film/f${String(ff).padStart(3, '0')}.jpg`);
+  const w = 1150, h = 800, x = 96 + (1 - ease(span(t, 0, .6))) * -60, y = 120;
+  ctx.globalAlpha = ease(span(t, 0, .4));
+  frameBox(x, y, w, h); if (img) ctx.drawImage(img, x, y, w, h); frameEdge(x, y, w, h);
+  ctx.globalAlpha = 1;
+  ctx.font = `500 15px ${MONO}`; ctx.fillStyle = bone(.4); ctx.fillText('WHAT HAPPENS', 1320, 190);
+  ctx.fillStyle = bone(.12); ctx.fillRect(1320, 206, 500, 1.5);
+  let row = 0, last = -1;
+  for (let i = 0; i < STEPS.length; i++) if (ff >= STEPS[i][0]) last = i;
+  for (let i = 0; i <= last; i++) {
+    const yy = 262 + row * 62, fresh = i === last;
+    ctx.font = `500 15px ${MONO}`; ctx.fillStyle = fresh ? BLOOD : bone(.35); ctx.fillText(String(i + 1).padStart(2, '0'), 1320, yy);
+    ctx.font = `600 24px ${MONO}`;
+    if (fresh) { const tw = ctx.measureText(STEPS[i][1]).width; ctx.fillStyle = BLOOD; ctx.fillRect(1366, yy - 28, tw + 20, 40); ctx.fillStyle = NIGHT; }
+    else ctx.fillStyle = BONE;
+    ctx.fillText(STEPS[i][1], 1376, yy);
+    row++;
+  }
+  ctx.font = `400 70px ${HEAD}`; ctx.fillStyle = BONE; ctx.globalAlpha = ease(span(t, 5.2, 5.8));
+  ctx.fillText('EVERY DOWNLOAD', 1316, 830); ctx.fillText('IS A VEIN.', 1316, 902);
+  ctx.globalAlpha = 1;
+}
+
+async function still(name, x, y, w, h, sx, sy, sw, sh) {
+  const img = await load(name);
+  frameBox(x, y, w, h); if (img) ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h); frameEdge(x, y, w, h);
+}
+
+async function scene4(t) {
+  const second = t >= 2.25, u = second ? t - 2.25 : t;
+  const tag = second ? 'PLAYLISTS AND CHANNELS' : 'FOR THE EDIT';
+  const big = second ? 'PICK' : '8', unit = second ? 'from a list' : 'presets';
+  ctx.font = `700 19px ${MONO}`; const tw = ctx.measureText(tag).width;
+  ctx.fillStyle = BLOOD; ctx.fillRect(110, 236, (tw + 24) * ease(span(u, 0, .3)), 36);
+  ctx.fillStyle = NIGHT; if (u > .2) ctx.fillText(tag, 122, 262);
+  ctx.font = `400 300px ${HEAD}`; ctx.fillStyle = BONE;
+  ctx.save(); ctx.beginPath(); ctx.rect(100, 290, 900, 300 * ease(span(u, .05, .5))); ctx.clip(); ctx.fillText(big, 104, 540); ctx.restore();
+  const bw = ctx.measureText(big).width;
+  ctx.font = `700 64px ${TEXT}`; ctx.fillStyle = BONE; ctx.globalAlpha = ease(span(u, .3, .7)); ctx.fillText(unit, 124 + bw, 540);
+  ctx.font = `600 34px ${TEXT}`;
+  ctx.fillText(second ? 'A whole playlist opens as a list.' : 'H.264 MP4  ·  ProRes proxy  ·  WAV', 110, 640);
+  ctx.font = `500 21px ${MONO}`; ctx.fillStyle = bone(.55);
+  ctx.fillText(second ? 'Pause, resume, retry, reorder. The queue survives a quit.' : 'Trim a stretch. Constant frame rate. Subtitles. SponsorBlock.', 110, 700);
+  ctx.globalAlpha = ease(span(u, .15, .6));
+  const slide = (1 - ease(span(u, .15, .7))) * 50;
+  if (second) await still('playlist.jpg', 1130 + slide, 130, 690, 604, 380, 88, 1080, 945);
+  else await still('options.jpg', 1160 + slide, 60, 640, 760, 1130, 0, 710, 843);
+  ctx.globalAlpha = 1;
+}
+
+function scene5(t, logo) {
+  drawLogo(logo, 1250, 220, 520, span(t, .1, 1.3), t);
+  ctx.font = `400 250px ${HEAD}`; ctx.fillStyle = BONE;
+  ctx.save(); ctx.beginPath(); ctx.rect(100, 250, 1000 * ease(span(t, .05, .7)), 260); ctx.clip(); ctx.fillText('LEECH', 104, 470); ctx.restore();
+  ctx.globalAlpha = ease(span(t, .5, 1)); ctx.font = `600 26px ${MONO}`; ctx.fillStyle = BONE;
+  ctx.fillText('VIDEO AND SOUND, READY FOR THE EDIT', 112, 560);
+  ctx.globalAlpha = 1;
+  const url = 'github.com/Blankeos/leech'; ctx.font = `700 34px ${MONO}`; const w = ctx.measureText(url).width;
+  ctx.fillStyle = BLOOD; ctx.fillRect(110, 610, (w + 40) * ease(span(t, .9, 1.4)), 66);
+  if (t > 1.2) { ctx.fillStyle = NIGHT; ctx.fillText(url, 130, 656); }
+  ctx.globalAlpha = ease(span(t, 1.5, 2)); ctx.font = `500 16px ${MONO}`; ctx.fillStyle = bone(.5);
+  ctx.fillText('Open source  ·  MIT  ·  for Apple silicon Macs  ·  built in Blood 0.0.20', 112, 730);
+  ctx.globalAlpha = 1;
+}
+
+window.draw = async (frame) => {
+  const t = frame / FPS, logo = await load('logo.png');
+  ctx.globalAlpha = 1; ctx.fillStyle = NIGHT; ctx.fillRect(0, 0, W, H);
+  // A faint grain of dots, so the dark is not flat.
+  ctx.fillStyle = bone(.025); for (let y = 110; y < H - 100; y += 36) for (let x = 56; x < W - 40; x += 36) ctx.fillRect(x, y, 2, 2);
+  // Each wipe is .7 s long and centred on the chapter's start.
+  let shown = chapterAt(t), wp = 0;
+  for (let i = 1; i < CH.length; i++) { const p = span(t, CH[i][0] - .35, CH[i][0] + .35); if (p > 0 && p < 1) wp = p; }
+  const local = t - CH[shown][0];
+  ctx.save();
+  if (shown !== 2) ctx.translate(0, shown === 0 ? 150 : 90);
+  if (shown === 0) scene1(local);
+  if (shown === 1) scene2(local, logo);
+  if (shown === 2) await scene3(local);
+  if (shown === 3) await scene4(local);
+  if (shown === 4) scene5(local, logo);
+  ctx.restore();
+  wipe(wp);
+  hud(t, logo);
+  return true;
+};
+window.ready = load('logo.png');
+</script>
