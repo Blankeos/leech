@@ -4,7 +4,8 @@ A 27 second film for posts: 1920×1080, 60 frames a second, H.264 and AAC.
 
 - `index.html` draws any frame from its number: a WebGL shader for everything with depth (the drop, the logo tile, the vial, the liquid beam, the leaning window, the tiles) and a canvas on top for the words and the wipes. Its `CUES` list holds every moment something lands.
 - `render.mjs` drives headless Chrome and pipes the frames into ffmpeg. No frames are kept. `STILLS=120,600 node promo/render.mjs ASSETS OUT` writes single frames for a look first.
-- `sound.py` writes the sound from the same `CUES`: a felted piano and small sounds, all synthesised from sines and noise. Nothing is sampled.
+- `sound.py` writes the sound from the same `CUES`, on a half-second beat: a felted piano, low purring rolls on whatever travels or fills, and round thumps (often in pairs) on whatever lands. All of it is synthesised from sines and noise. Nothing is sampled.
+- `check_sound.py` checks a mix against the thumps the score placed: each one heard on its cue, and still heard with everything under 200 Hz taken away.
 
 What is real and what is drawn for the film:
 
