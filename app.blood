@@ -589,7 +589,8 @@ pub fn App.broke(mut a: App, id: u64, fault: Fault) {
 }
 
 /// A short clip anyone may copy, for the first try.
-pub const SAMPLE: str = "https://commons.wikimedia.org/wiki/File:Big_Buck_Bunny_Trailer_400p.ogv"
+/// The Big Buck Bunny trailer, from the Blender Foundation's own server (CC BY 3.0).
+pub const SAMPLE: str = "https://download.blender.org/peach/trailer/trailer_480p.mov"
 
 pub const CUE_DROP: u64 = 0
 pub const CUE_DONE: u64 = 1
