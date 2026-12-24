@@ -1,0 +1,136 @@
+namespace leech
+
+/// Runs a surge for `seconds` at `fps` frames a second towards `want`.
+priv fn pour(mut s: Surge, want: f32, done: bool, seconds: f32, fps: f32) -> f32 {
+    let peak = s.at
+    let frames = (seconds * fps).to_u64()
+    for _ in 0..frames {
+        s.step(want, done, 1.0 / fps)
+        if s.at > peak { peak = s.at }
+    }
+    peak
+}
+
+test "the liquid settles on the real value" {
+    let s = Surge {}
+    let _ = pour(mut s, 0.4, false, 3.0, 60.0)
+    assert s.at == 0.4
+    assert s.speed == 0.0
+    assert s.rests(0.4, false)
+}
+
+test "it runs a touch past and comes back, but only a touch" {
+    let s = Surge {}
+    let peak = pour(mut s, 0.5, false, 3.0, 60.0)
+    assert peak > 0.505
+    assert peak < 0.56
+    assert s.at == 0.5
+}
+
+test "it is not a ruler: slow off the mark, fastest in the middle, slow again at the end" {
+    let s = Surge {}
+    let _ = pour(mut s, 0.6, false, 0.02, 240.0)
+    let start = s.speed
+    let _ = pour(mut s, 0.6, false, 0.07, 240.0)
+    let middle = s.speed
+    let _ = pour(mut s, 0.6, false, 0.4, 240.0)
+    let end = s.speed.abs()
+    assert start > 0.0
+    assert start < middle
+    assert end < start
+}
+
+test "it moves the same at any frame rate" {
+    let slow = Surge {}
+    let quick = Surge {}
+    let _ = pour(mut slow, 0.7, false, 0.25, 24.0)
+    let _ = pour(mut quick, 0.7, false, 0.25, 240.0)
+    assert (slow.at - quick.at).abs() < 0.004
+    let _ = pour(mut slow, 0.7, false, 3.0, 24.0)
+    let _ = pour(mut quick, 0.7, false, 3.0, 240.0)
+    assert slow.at == quick.at
+}
+
+test "a new target mid-move keeps the speed" {
+    let s = Surge {}
+    let _ = pour(mut s, 0.3, false, 0.12, 60.0)
+    let speed = s.speed
+    assert speed > 0.0
+    s.step(0.6, false, 1.0 / 60.0)
+    assert s.speed > speed
+    let _ = pour(mut s, 0.6, false, 3.0, 60.0)
+    assert s.at == 0.6
+}
+
+test "an unfinished download never looks finished" {
+    let s = Surge {}
+    let peak = pour(mut s, 0.999, false, 3.0, 60.0)
+    assert peak <= SURGE_CAP
+    assert s.at == SURGE_CAP
+    let jump = Surge {}
+    let high = pour(mut jump, 1.0, false, 3.0, 30.0)
+    assert high <= SURGE_CAP
+}
+
+test "the last surge fills the container" {
+    let s = Surge {}
+    let _ = pour(mut s, 0.97, false, 2.0, 60.0)
+    let peak = pour(mut s, 1.0, true, 3.0, 60.0)
+    assert peak <= 1.0
+    assert s.at == 1.0
+    assert s.rests(1.0, true)
+}
+
+test "a long pause does not throw it" {
+    let s = Surge {}
+    let _ = pour(mut s, 0.2, false, 1.0, 60.0)
+    s.step(0.8, false, 90.0)
+    assert s.at >= 0.2
+    assert s.at <= SURGE_CAP
+    let peak = pour(mut s, 0.8, false, 3.0, 60.0)
+    assert peak < 0.86
+    assert s.at == 0.8
+}
+
+test "a restart brings it back down" {
+    let s = Surge.settled(0.9)
+    let _ = pour(mut s, 0.1, false, 3.0, 60.0)
+    assert s.at == 0.1
+    let low = Surge.settled(0.05)
+    let _ = pour(mut low, 0.0, false, 3.0, 60.0)
+    assert low.at == 0.0
+}
+
+test "the surface is stirred by a surge and then lies still" {
+    let s = Surge {}
+    let _ = pour(mut s, 0.5, false, 0.15, 60.0)
+    assert s.stir > 0.3
+    assert s.stretch() > 0.3
+    let _ = pour(mut s, 0.5, false, 4.0, 60.0)
+    assert s.stir == 0.0
+    assert s.stretch() == 0.0
+}
+
+test "small steady updates stay calm" {
+    let s = Surge.settled(0.3)
+    let want: f32 = 0.3
+    let peak: f32 = 0.0
+    for i in 0..600u64 {
+        if i % 30 == 0 { want += 0.004 }
+        s.step(want, false, 1.0 / 60.0)
+        if s.at - want > peak { peak = s.at - want }
+    }
+    assert peak < 0.001
+}
+
+test "snapping puts it in place with nothing moving" {
+    let s = Surge {}
+    let _ = pour(mut s, 0.5, false, 0.1, 60.0)
+    s.snap(0.75, false)
+    assert s.at == 0.75
+    assert s.rests(0.75, false)
+    s.snap(1.0, false)
+    assert s.at == SURGE_CAP
+    s.snap(1.0, true)
+    assert s.at == 1.0
+}

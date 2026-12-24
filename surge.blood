@@ -1,0 +1,74 @@
+/// How the liquid in a vein follows a download: a spring, not a ruler. Each update from yt-dlp
+/// only moves the target. The front surges after it, runs a touch past and settles, and the
+/// surface keeps the motion for a moment longer. Pure numbers: the shader draws them.
+namespace leech
+
+/// The spring is always stepped in pieces this long, so it moves the same at any frame rate.
+pub const SURGE_STEP: f32 = 1.0 / 240.0
+/// How hard the front is pulled to the target, and how soon it gives up swinging (1 would never overshoot).
+pub const SURGE_PULL: f32 = 12.0
+pub const SURGE_GRIP: f32 = 0.62
+/// The furthest an unfinished download may show. Only a finished one fills the container.
+pub const SURGE_CAP: f32 = 0.985
+/// The speed, in vein lengths a second, at which the front is drawn fully stretched.
+pub const SURGE_FAST: f32 = 0.5
+
+/// One vein's liquid.
+@derive(Copy, Eq, Show)
+pub struct Surge {
+    /// Where the front is, 0 to 1.
+    at: f32 = 0.0
+    /// How fast it is moving, in vein lengths a second. Kept when the target moves.
+    speed: f32 = 0.0
+    /// How stirred the surface is, 0 to 1. Rises with speed and dies away slowly.
+    stir: f32 = 0.0
+    /// Time not yet stepped, less than one step.
+    owed: f32 = 0.0
+}
+
+/// A vein that starts settled at `at`, as a download already finished does.
+pub fn Surge.settled(at: f32) -> Surge { Surge { at: at.max(0.0).min(1.0) } }
+
+/// The furthest the front may be drawn for this target.
+pub fn surge_limit(want: f32, done: bool) -> f32 {
+    if done { 1.0 } else { want.max(0.0).min(SURGE_CAP) }
+}
+
+/// Moves the liquid on by `dt` seconds towards `want`. `done` lets it reach the very end.
+pub fn Surge.step(mut s: Surge, want: f32, done: bool, dt: f32) {
+    let target = if done { 1.0 } else { want.max(0.0).min(SURGE_CAP) }
+    // A long pause is not a long fall: at most a quarter of a second is caught up.
+    s.owed += dt.max(0.0).min(0.25)
+    let ceiling = if done { 1.0 } else { SURGE_CAP }
+    while s.owed >= SURGE_STEP {
+        s.owed -= SURGE_STEP
+        let pull = SURGE_PULL * SURGE_PULL * (target - s.at) - 2.0 * SURGE_GRIP * SURGE_PULL * s.speed
+        s.speed += pull * SURGE_STEP
+        s.at += s.speed * SURGE_STEP
+        if s.at > ceiling { s.at = ceiling; if s.speed > 0.0 { s.speed = 0.0 } }
+        if s.at < 0.0 { s.at = 0.0; if s.speed < 0.0 { s.speed = 0.0 } }
+        let lively = (s.speed.abs() / SURGE_FAST).min(1.0)
+        s.stir = if lively > s.stir { s.stir + (lively - s.stir) * 0.2 } else { s.stir * (1.0 - 2.4 * SURGE_STEP) }
+    }
+    if s.rests(want, done) {
+        s.at = target
+        s.speed = 0.0
+        s.stir = 0.0
+    }
+}
+
+/// Puts the liquid where it belongs at once, for Reduce Motion and for stills.
+pub fn Surge.snap(mut s: Surge, want: f32, done: bool) {
+    s.at = surge_limit(want, done)
+    s.speed = 0.0
+    s.stir = 0.0
+    s.owed = 0.0
+}
+
+/// True when nothing would be seen to move, so the frame need not be drawn again.
+pub fn Surge.rests(s: Surge, want: f32, done: bool) -> bool {
+    (s.at - surge_limit(want, done)).abs() < 0.0006 && s.speed.abs() < 0.002 && s.stir < 0.02
+}
+
+/// How stretched the front is, 0 to 1: a fast surge runs ahead as a thin tongue.
+pub fn Surge.stretch(s: Surge) -> f32 { (s.speed.abs() / SURGE_FAST).min(1.0) }
