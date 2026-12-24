@@ -254,8 +254,15 @@ priv fn run(links: Vec<str>, leave: bool, home: str) -> u8 needs { ui.WindowHost
     let dirty = Dirty {}
     let sim = Sim.new()
     let scene = ui.Scene.open<Msg>(4096, WIDTH, HEIGHT)
-    for link in links { let _ = app.take_links(link) }
-    if leave { app.q.go_all() }
+    // With `--leave` and no yt-dlp yet, the links wait until it has been fetched.
+    let held: Vec<str> = []
+    if leave && app.tools.ytdlp.len() == 0 {
+        for link in links { held.push(link.clone()) }
+        installer.begin(mut app.setup, false)
+    } else {
+        for link in links { let _ = app.take_links(link) }
+        if leave { app.q.go_all() }
+    }
 
     let none = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, none)
@@ -307,7 +314,13 @@ priv fn run(links: Vec<str>, leave: bool, home: str) -> u8 needs { ui.WindowHost
             }
             app.setup.phase = .Idle
             if host.start_after { host.start_after = false; app.press(.Begin) }
+            if !held.is_empty() {
+                for link in held { let _ = app.take_links(link) }
+                held.clear()
+                app.q.go_all()
+            }
         }
+        if leave && !held.is_empty() && app.setup.phase is .Failed { break }
         // Once a day, and only when nothing is running, see whether yt-dlp has moved on.
         if !host.asked_update && app.settings.auto_update && app.screen is .Main && !engine.busy() && !app.setup.busy() && app.today > app.settings.checked + 86400 && app.tools.ytdlp == own_ytdlp(support) {
             host.asked_update = true
@@ -319,7 +332,7 @@ priv fn run(links: Vec<str>, leave: bool, home: str) -> u8 needs { ui.WindowHost
 
         if (dirty.settings || dirty.presets || dirty.queue || dirty.history) && now > dirty.since + SECOND { save(support, app, mut dirty) }
         if app.toast.len() > 0 && now > app.toast_until { app.toast = ""; touched = true }
-        if leave && app.q.is_idle() && !engine.busy() { break }
+        if leave && held.is_empty() && app.todo.is_empty() && app.q.is_idle() && !engine.busy() { break }
 
         // The Dock shows how far along the whole queue is, and the Mac stays awake while it runs.
         let tally = app.q.tally()
