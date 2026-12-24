@@ -36,6 +36,10 @@ promo:
 icon:
     scripts/icon.sh
 
-[doc('Bump the version, update the changelog, commit and tag: just tag [patch|minor|major]')]
-tag level="patch":
-    scripts/tag.sh {{ level }}
+[doc('Bump the version, tag it and release (patch, minor or major)')]
+tag bump="":
+    scripts/tag_and_release.sh {{ bump }}
+
+[doc('Publish the current tag from this Mac, when GitHub has no Mac runner free')]
+publish:
+    scripts/publish.sh

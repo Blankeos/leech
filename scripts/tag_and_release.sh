@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 
-# Bumps the version, adds it to CHANGELOG.md, commits and tags. Needs git-cliff.
-# Nothing is pushed: the last line printed is the command that does it.
+# Same flow as the other Blankeos CLIs: bumps the version, adds it to CHANGELOG.md, commits, tags
+# and pushes. The tag starts the Release workflow, which publishes the app and updates the tap.
 #
-#   just tag            patch
-#   just tag minor
+#   just tag            asks for patch, minor or major
+#   just tag patch
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -16,36 +16,33 @@ fi
 
 branch="$(git branch --show-current)"
 if [ "$branch" != "main" ]; then
-    echo "❗ Tag from main (currently on '${branch:-detached HEAD}')."
+    echo "❗ Releases must be tagged from main (currently on '${branch:-detached HEAD}')."
     exit 1
 fi
 
-if git remote get-url origin >/dev/null 2>&1; then
-    echo "🩸 Fetching origin/main..."
-    git fetch --quiet --tags origin main
-    if ! git merge-base --is-ancestor origin/main HEAD; then
-        echo "❗ local main is behind or has diverged from origin/main. Pull/rebase first."
-        exit 1
-    fi
+echo "🩸 Fetching origin/main..."
+git fetch --quiet --tags origin main
+if ! git merge-base --is-ancestor origin/main HEAD; then
+    echo "❗ local main is behind or has diverged from origin/main. Pull/rebase first."
+    exit 1
 fi
-
-command -v git-cliff >/dev/null || { echo "❗ git-cliff is not installed (brew install git-cliff)."; exit 1; }
 
 # The version lives once, in package.blood.
 NAME="leech"
 CURRENT=$(sed -n 's/^    version: "\(.*\)"$/\1/p' package.blood)
-if [[ ! "$CURRENT" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "❗ No x.y.z version found in package.blood."
-    exit 1
-fi
 IFS=. read -r MAJOR MINOR PATCH <<<"$CURRENT"
 
-BUMP="${1:-patch}"
+BUMP="${1:-}"
+if [ -z "$BUMP" ]; then
+    echo "🩸 What kind of change is this for $NAME? (current version is $CURRENT) [patch, minor, major] >"
+    read -r BUMP
+fi
+
 case "$BUMP" in
     patch) NEW="$MAJOR.$MINOR.$((PATCH + 1))" ;;
     minor) NEW="$MAJOR.$((MINOR + 1)).0" ;;
     major) NEW="$((MAJOR + 1)).0.0" ;;
-    *) echo "Usage: just tag [patch|minor|major]"; exit 1 ;;
+    *) echo "Please specify patch, minor, or major"; exit 1 ;;
 esac
 
 if git rev-parse -q --verify "refs/tags/v$NEW" >/dev/null; then
@@ -53,7 +50,7 @@ if git rev-parse -q --verify "refs/tags/v$NEW" >/dev/null; then
     exit 1
 fi
 
-echo "🩸 Would tag $NAME $CURRENT -> $NEW"
+echo "🩸 Would tag and push $NAME $CURRENT -> $NEW"
 read -p "Proceed? [Y/n] " -r CONFIRM
 CONFIRM=${CONFIRM:-y}
 if [[ ! "$CONFIRM" =~ ^[Yy]$ ]]; then
@@ -77,9 +74,11 @@ else
     git cliff --unreleased --tag "v$NEW" --prepend CHANGELOG.md
 fi
 
-echo "🩸 Committing and tagging v$NEW..."
+echo "🩸 Committing, tagging and pushing v$NEW..."
 git add package.blood CHANGELOG.md
 git commit -m "release: $NAME v$NEW"
 git tag "v$NEW"
+git push --atomic origin main "v$NEW"
 
-echo "🩸 Tagged v$NEW. To publish it: git push --atomic origin main v$NEW"
+echo "🩸 https://github.com/Blankeos/leech/actions"
+echo "   No Mac runner free? Run: just publish"
