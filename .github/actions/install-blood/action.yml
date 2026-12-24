@@ -1,0 +1,14 @@
+name: Install Blood
+description: Installs the Blood version pinned in package.blood
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        version=$(sed -n 's/^    toolchain: "\(.*\)"$/\1/p' package.blood)
+        test -n "$version"
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/install-blood.sh" \
+          "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+        sh "$RUNNER_TEMP/install-blood.sh" --version "$version"
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"

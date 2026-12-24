@@ -1,0 +1,51 @@
+name: Homebrew
+
+# Called by the Release workflow, or started by a release published by hand
+# (scripts/publish.sh). Runs on Linux, so it never waits for a Mac.
+on:
+  release:
+    types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+    secrets:
+      HOMEBREW_TAP_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  cask:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/checkout@v7
+        with:
+          repository: blankeos/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+      - name: Update the cask
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=${TAG#v}
+          zip=Leech-aarch64-apple-darwin.zip
+          gh release download "$TAG" --dir dist --pattern "$zip" --pattern "$zip.sha256"
+          (cd dist && sha256sum --check "$zip.sha256")
+          scripts/cask.sh "$version" "$(cut -d ' ' -f 1 "dist/$zip.sha256")" > tap/Casks/leech.rb
+          cd tap
+          git add Casks/leech.rb
+          if git diff --cached --quiet; then echo "Already up to date."; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "leech $version"
+          git push
