@@ -15,6 +15,7 @@ zip=Leech-aarch64-apple-darwin.zip
 if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then echo "$tag is already published."; exit 0; fi
 
 PATH="$PATH:$HOME/.blood/bin"
+blood pkg fetch
 blood test
 scripts/package.sh
 awk -v v="$version" '/^## /{on=($2==v);next} on' CHANGELOG.md > dist/notes.md

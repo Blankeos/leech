@@ -12,3 +12,7 @@ runs:
           "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
         sh "$RUNNER_TEMP/install-blood.sh" --version "$version"
         echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+    # A new machine has no receipts for the packages in package.lock; nothing builds until they are fetched.
+    - shell: bash
+      run: |
+        "$HOME/.blood/bin/blood" pkg fetch

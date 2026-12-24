@@ -11,6 +11,8 @@ version=$(sed -n 's/^    version: "\(.*\)"$/\1/p' package.blood)
 [ -n "$version" ] || { echo "No version found in package.blood." >&2; exit 1; }
 
 mkdir -p build
+# A fresh clone has none of the packages in package.lock yet.
+blood pkg fetch
 blood build --release -o build/leech
 
 app=dist/Leech.app
