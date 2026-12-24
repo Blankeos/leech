@@ -12,6 +12,7 @@ test "messages captured from yt-dlp 2026.12.12 get the right reason" {
         ("ERROR: [youtube] jNQXAC9IVRw: Requested format is not available. Use --list-formats for a list of available formats", .NoFormat),
         ("ERROR: [vimeo] 1084537: The web client only works when logged-in. Use --cookies, --cookies-from-browser, --username and --password, --netrc-cmd, or --netrc (vimeo) to provide account credentials. See  https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp  for how to manually pass cookies", .SignIn),
         ("ERROR: [twitch:vod] 1: Video 1 does not exist", .Gone),
+        ("ERROR: Postprocessing: WARNING: unable to obtain file audio codec with ffprobe", .NoSound),
     ]
     for row in rows { std.test.assert_eq(row.0, kind_for(row.0), row.1) }
 }
@@ -90,7 +91,7 @@ test "without an error line every line is evidence" {
 test "every reason has a short title and a one-sentence hint" {
     let kinds: Vec<FaultKind> = [
         .SignIn, .AgeGate, .Region, .Private, .Gone, .NoFormat, .Outdated, .Network, .Busy, .DiskFull, .NoFfmpeg,
-        .Unsupported, .NotLive, .Unknown,
+        .Unsupported, .NotLive, .NoSound, .Unknown,
     ]
     for k in kinds {
         let words = words_for(k)
@@ -161,7 +162,7 @@ test "hostile output is explained without trapping" {
 test "only passing troubles are worth trying again" {
     assert can_retry(.Network) && can_retry(.Busy) && can_retry(.Unknown)
     let rest: Vec<FaultKind> = [
-        .SignIn, .AgeGate, .Region, .Private, .Gone, .NoFormat, .Outdated, .DiskFull, .NoFfmpeg, .Unsupported, .NotLive,
+        .SignIn, .AgeGate, .Region, .Private, .Gone, .NoFormat, .Outdated, .DiskFull, .NoFfmpeg, .Unsupported, .NotLive, .NoSound,
     ]
     for k in rest { assert !can_retry(k) }
 }

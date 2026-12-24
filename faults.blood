@@ -14,6 +14,7 @@ priv fn kind_of(e: str) -> FaultKind {
     if says_any(e, ["ffmpeg not found", "ffmpeg is not installed", "ffmpeg could not be found", "ffprobe not found"]) {
         return .NoFfmpeg
     }
+    if says_any(e, ["unable to obtain file audio codec", "does not contain any stream", "no audio stream"]) { return .NoSound }
     if says_any(e, ["no space left on device", "errno 28", "disk quota exceeded"]) { return .DiskFull }
     if says_any(e, ["http error 429", "too many requests", "rate-limited", "rate limited", "rate limit exceeded"]) {
         return .Busy
@@ -92,6 +93,7 @@ priv fn words_for(kind: FaultKind) -> (str, str) {
         .NoFfmpeg => ("ffmpeg missing", "Install ffmpeg in Settings to merge and convert.")
         .Unsupported => ("Link not supported", "yt-dlp can't download from this page.")
         .NotLive => ("Not live yet", "Try again when the stream starts.")
+        .NoSound => ("No sound in this video", "It has no sound to save. Pick a video preset instead.")
         .Unknown => ("Download failed", "yt-dlp stopped without saying why.")
     }
 }

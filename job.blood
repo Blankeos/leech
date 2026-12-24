@@ -33,7 +33,7 @@ pub struct Progress {
 
 /// Why a job failed, in words a person can act on.
 @derive(Copy, Eq, Show, std.Json)
-pub enum FaultKind { SignIn, AgeGate, Region, Private, Gone, NoFormat, Outdated, Network, Busy, DiskFull, NoFfmpeg, Unsupported, NotLive, Unknown }
+pub enum FaultKind { SignIn, AgeGate, Region, Private, Gone, NoFormat, Outdated, Network, Busy, DiskFull, NoFfmpeg, Unsupported, NotLive, NoSound, Unknown }
 
 @derive(Eq, Show, std.Json)
 pub struct Fault {
