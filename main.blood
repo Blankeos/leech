@@ -241,6 +241,7 @@ priv fn run(links: Vec<str>, leave: bool, home: str) -> u8 needs { ui.WindowHost
     let app = App.new(move settings, move list, move q)
     app.history = saved.history.clone()
     app.image = ui.ImageId.external(SLOT)
+    app.logo = load_logo(mut sh)
     app.downloads = place(DOWNLOADS)
     app.movies = movies
     app.tools = find_tools(support)
@@ -369,7 +370,12 @@ priv fn run(links: Vec<str>, leave: bool, home: str) -> u8 needs { ui.WindowHost
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     let args = std.os.args()
     if args.len() >= 2 && args[0] == "--shots" {
-        return provide { ui.WindowHost, ui.MacUnsafeHost, Gpu } { shots(args[1]) }
+        return provide { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Net } { shots(args[1]) }
+    }
+    if args.len() >= 4 && args[0] == "--film" {
+        let from = std.num.parse_u64(args[2]) ?? 0
+        let count = std.num.parse_u64(args[3]) ?? 0
+        return provide { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Net } { film(args[1], from, count) }
     }
     // Links on the command line go straight into the queue. `--leave` downloads them and quits.
     let links: Vec<str> = []

@@ -1,0 +1,111 @@
+/// `leech --film DIR FROM COUNT`: frames of a scripted minute in the app's life, drawn without a
+/// window and with made-up downloads, for the demo film. Thirty frames a second.
+namespace leech
+
+priv const FILM_FPS: f32 = 30.0
+pub const FILM_FRAMES: u64 = 480
+
+priv fn film_speed(id: u64) -> f64 {
+    match id % 4 {
+        1 => 0.19
+        2 => 0.27
+        3 => 0.12
+        _ => 0.34
+    }
+}
+
+/// Moves the made-up world on by one frame.
+priv fn film_step(mut a: App, mut sim: Sim, f: u64) {
+    let total: u64 = 35400000
+    if f == 0 {
+        a.screen = .Welcome
+        a.downloads = "/Users/you/Downloads"
+        a.movies = "/Users/you/Movies/Leech"
+        a.settings.folder = a.movies.clone()
+        a.tools = Tools { ytdlp: "", ffmpeg_dir: "/opt/homebrew/bin" }
+    }
+    if f >= 20 && f < 70 { a.setup = Setup { phase: .Fetching, done_bytes: total * (f - 20) / 50, total_bytes: total } }
+    if f == 70 { a.setup.phase = .Checking }
+    if f == 78 { a.setup.phase = .Warming }
+    if f == 92 {
+        a.setup = Setup {}
+        a.tools = Tools { ytdlp: "/x/yt-dlp", ffmpeg_dir: "/opt/homebrew/bin" }
+        a.ytdlp_version = "2026.12.12"
+    }
+    if f == 120 { a.press(.Begin) }
+    if f == 170 {
+        let _ = a.take_links("https://example.com/watch?v=1 https://example.com/watch?v=2 https://example.com/watch?v=3")
+        a.selected = 0
+    }
+    if f == 190 { a.q.described(1, "How a mechanical watch works, in slow motion", "Slow Lab", 754, "") }
+    if f == 196 { a.q.described(2, "Tokyo at night, a walk through Shinjuku in the rain", "Night Walks", 3723, "") }
+    if f == 203 { a.q.described(3, "Interview, raw take 3", "Studio B", 1290, "") }
+    if f == 196 {
+        if a.q.find(2) is .Some(i) { a.q.jobs[i].recipe = a.presets[2].clone() }
+    }
+    if f == 235 { a.press(.GoAll) }
+    if f == 262 {
+        a.draft = a.presets[5].clone()
+        let _ = a.take_links("https://example.com/watch?v=4")
+        a.q.described(4, "Drum break loop, 92 bpm", "Loop Room", 31, "")
+        a.q.go(4)
+        a.selected = 0
+    }
+    // Stand in for the engine: start what is due, move what runs.
+    if f > 235 {
+        for id in a.q.due() { a.q.started(id) }
+        let ids: Vec<u64> = []
+        for j in a.q.jobs { if j.stage is .Downloading | .Converting { ids.push(j.id) } }
+        for id in ids {
+            let .Some(j) = a.q.job(id) else { continue }
+            let size: u64 = 96000000 + id * 44000000
+            let rate = film_speed(id) * (if j.stage is .Converting { 1.6 } else { 1.0 })
+            let next = j.progress.fraction + rate / FILM_FPS.to_f64()
+            if next >= 1.0 {
+                if j.stage is .Downloading && id == 2 {
+                    a.q.converting(id)
+                } else {
+                    a.q.progress(id, Progress { fraction: 1.0, done_bytes: size, total_bytes: size }, "")
+                    a.landed(id, "/Users/you/Movies/Leech/${j.title}.mp4")
+                }
+            } else {
+                let left = ((1.0 - next) / rate).to_u64()
+                let speed: u64 = if j.stage is .Converting { 0 } else { (size.to_f64() * rate).to_u64() }
+                a.q.progress(id, Progress { fraction: next, done_bytes: (size.to_f64() * next).to_u64(), total_bytes: size, speed, eta_s: left }, if j.stage is .Converting { "converting" } else { "video" })
+            }
+        }
+    }
+    for t in a.todo { if t is .Cue(c) && c == CUE_DROP { sim.feed() } }
+    a.todo = []
+    a.toast = ""
+}
+
+pub fn film(dir: str, from: u64, count: u64) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Net } {
+    let .Some(liquid) = Liquid.open() else { return 3 }
+    let sh = ui.Window.open(WIDTH, HEIGHT, "Leech", .Dark, ui.SurfaceMode.Headless {})
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let scene = ui.Scene.open<Msg>(4096, WIDTH, HEIGHT)
+    let sim = Sim.new()
+    let a = App.new(Settings { folder: "/Users/you/Movies/Leech", notify: false, keep_history: false }, presets(), Queue.new(3))
+    a.image = ui.ImageId.external(SLOT)
+    a.logo = load_logo(mut sh)
+    let end = std.num.min<u64>(from + count, FILM_FRAMES)
+    for f in 0..end {
+        film_step(mut a, mut sim, f)
+        a.now = f * 33333333
+        let _ = sim.step(a.q, 1.0 / FILM_FPS, false)
+        scene.invalidate()
+        let kind = scene.step_host(a, mut sh)
+        let veins = veins_on_screen(scene, a)
+        sim.place(veins.view_of(), room_of(scene, a))
+        if f < from { continue }
+        if !liquid.draw(mut sh, sim.look(veins.view_of(), false), a.w, a.h, 2.0) { return 4 }
+        let shown: ui.engine.FrameKind = if kind is .Idle { .Paint } else { kind }
+        sh.encode(scene, shown)
+        let _ = sh.present_offscreen(mut scene, shown, false)
+        let name = if f < 10 { "00${f}" } else if f < 100 { "0${f}" } else { "${f}" }
+        if !sh.screenshot("${dir}/f${name}.png") { return 5 }
+    }
+    0
+}
