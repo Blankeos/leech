@@ -44,9 +44,10 @@ priv fn status(j: Job) -> (str, str) {
             let rate = if p.speed > 0 { speed(p.speed) } else { "" }
             let left = eta(p.eta_s)
             let detail = if rate.len() > 0 && left.len() > 0 { "${rate} · ${left}" } else if rate.len() > 0 { rate } else { j.doing.clone() }
-            (percent(p.fraction), detail)
+            // No size yet means no honest percentage: say what is happening instead.
+            if p.fraction > 0.0 || p.total_bytes > 0 { (percent(p.fraction), detail) } else { ("Downloading", detail) }
         }
-        .Converting => (percent(p.fraction), "Converting")
+        .Converting => if p.fraction > 0.0 { (percent(p.fraction), "Converting") } else { ("Converting", "") }
         .Paused => ("Paused", percent(p.fraction))
         .Done => ("Done", if p.total_bytes > 0 { size(p.total_bytes) } else { "" })
         .Failed => (if j.fault is .Some(f) { f.title.clone() } else { "Failed" }, "")
