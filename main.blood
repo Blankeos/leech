@@ -220,15 +220,63 @@ priv fn watch_clipboard(mut app: App, sh: ui.Window, mut host: Host) -> bool nee
     true
 }
 
-priv fn run(links: Vec<str>, leave: bool, home: str) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Proc, Net, Shell, std.sys.Fs, std.sys.Clock } {
+/// One step of a `--press` script: when, what, and what with.
+struct Step { at: u64, what: str, with: str }
+
+/// Reads `--press "1.5:PauseAll 3:Paste=https://… 4:Shot=paused"`: seconds, a colon, a press, and for some an `=value`.
+priv fn steps_of(text: str) -> Vec<Step> {
+    let out: Vec<Step> = []
+    for word in text.split(" ") {
+        let colon = try { word.find(":")? } catch { NotFound { .. } => continue }
+        let secs = std.num.parse_f64("${word[..colon]}") ?? continue
+        let rest = "${word[colon + 1..]}"
+        let eq = try { rest.find("=")? } catch { NotFound { .. } => rest.len() }
+        let with = if eq < rest.len() { "${rest[eq + 1..]}" } else { "" }
+        out.push(Step { at: (secs * 1000000000.0).to_u64(), what: "${rest[..eq]}", with })
+    }
+    out
+}
+
+/// The press a script step stands for. The same messages a click or a key sends.
+priv fn press_of(step: Step) -> Option<Msg> {
+    let n = (std.num.parse_f64(step.with) ?? 0.0).to_u64()
+    match step.what {
+        "PauseAll" => .Some(.PauseAll)
+        "ResumeAll" => .Some(.ResumeAll)
+        "GoAll" => .Some(.GoAll)
+        "Pause" => .Some(.Pause(n))
+        "Resume" => .Some(.Resume(n))
+        "Paste" => .Some(.Pasted(step.with.clone()))
+        "ListAll" => .Some(.ListAll(true))
+        "ListNone" => .Some(.ListAll(false))
+        "ListTick" => .Some(.ListTick(n))
+        "ListAdd" => .Some(.ListAdd)
+        "Welcome" => .Some(.Welcome)
+        "GetTool" => .Some(.GetTool)
+        "Begin" => .Some(.Begin)
+        "Sample" => .Some(.Sample)
+        _ => .None
+    }
+}
+
+priv fn run(links: Vec<str>, leave: bool, home: str, watch: str, script: Vec<Step>) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Proc, Net, Shell, std.sys.Fs, std.sys.Clock } {
     let .Some(liquid) = Liquid.open() else { return 3 }
-    let sh = ui.Window.open(WIDTH, HEIGHT, "Leech", .Dark, ui.SurfaceMode.Standard { min_w_pt: 760.0, min_h_pt: 520.0 })
+    // `--watch DIR` runs everything for real but draws off screen, so stills can be saved without a window.
+    let watching = watch.len() > 0
+    let sh = if watching { ui.Window.open(WIDTH, HEIGHT, "Leech", .Dark, ui.SurfaceMode.Headless {}) } else { ui.Window.open(WIDTH, HEIGHT, "Leech", .Dark, ui.SurfaceMode.Standard { min_w_pt: 760.0, min_h_pt: 520.0 }) }
     if !sh.is_open() { return 2 }
     defer sh.close()
-    Desk.window_setup()
-    Shell.menu_setup()
-    Shell.drop_setup()
-    Shell.notify_setup()
+    if !watching {
+        Desk.window_setup()
+        Shell.menu_setup()
+        Shell.drop_setup()
+        Shell.notify_setup()
+    }
+    let cue: u64 = 0
+    let began = Gpu.now()
+    let force_calm = false
+    let shot = ""
+    let stop = false
 
     let support = if home.len() > 0 { home.clone() } else { place(SUPPORT) }
     let saved = load(support)
@@ -286,7 +334,16 @@ priv fn run(links: Vec<str>, leave: bool, home: str) -> u8 needs { ui.WindowHost
             let e = events.get(i)
             if !sh.route_event(e, mut scene, mut app) { open = false }
         }
-        if !open || scene.quit || Shell.quitting() != 0 { break }
+        if !open || scene.quit || Shell.quitting() != 0 || stop { break }
+        while cue < script.len() && now >= began + script[cue].at {
+            let step = script[cue].clone()
+            cue += 1
+            touched = true
+            if step.what == "Shot" { shot = "${watch}/${step.with}.png" }
+            else if step.what == "Calm" { force_calm = true }
+            else if step.what == "Quit" { stop = true }
+            else if press_of(step) is .Some(m) { app.press(m) }
+        }
 
         // What arrived from outside the window.
         let asked = Shell.menu_take()
@@ -344,7 +401,7 @@ priv fn run(links: Vec<str>, leave: bool, home: str) -> u8 needs { ui.WindowHost
         let size = scene.vp()
         app.w = size.w
         app.h = size.h
-        app.calm = Desk.reduce_motion() != 0
+        app.calm = force_calm || Desk.reduce_motion() != 0
         scene.prefer(if app.calm { .Reduced } else { .Full })
         let dt = ((now - last).to_f32() / 1000000000.0).min(0.05)
         last = now
@@ -353,7 +410,7 @@ priv fn run(links: Vec<str>, leave: bool, home: str) -> u8 needs { ui.WindowHost
         // Child processes and fetches are read twenty times a second, seen or not.
         let working = engine.busy() || app.setup.busy() || host.thumbs.len() > 0
         let idle = if working { SECOND / 20 } else { SECOND / 4 }
-        if Desk.window_visible() == 0 {
+        if !watching && Desk.window_visible() == 0 {
             next = now + idle
             continue
         }
@@ -367,7 +424,12 @@ priv fn run(links: Vec<str>, leave: bool, home: str) -> u8 needs { ui.WindowHost
             let _ = liquid.draw(mut sh, sim.look(veins.view_of(), app.calm), app.w, app.h, scale)
             let shown: ui.engine.FrameKind = if kind is .Idle { .Paint } else { kind }
             sh.encode(scene, shown)
-            let _ = sh.present(mut scene, shown, false)
+            if watching {
+                let _ = sh.present_offscreen(mut scene, shown, false)
+                if shot.len() > 0 { let _ = sh.screenshot(shot); shot = "" }
+            } else {
+                let _ = sh.present(mut scene, shown, false)
+            }
         }
         next = if moving { now + if sim.is_slow() { 33000000 } else { 16400000 } } else { now + idle }
     }
@@ -395,13 +457,18 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
     let leave = false
     // `--home DIR` keeps settings, queue and helpers somewhere else, for trying things out.
     let home = ""
+    // `--watch DIR` and `--press SCRIPT` are for trying the real thing without a hand on it.
+    let watch = ""
+    let script: Vec<Step> = []
     for i in 0..args.len() {
         let a = args[i].clone()
         if a == "--leave" { leave = true }
         else if a == "--home" && i + 1 < args.len() { home = args[i + 1].clone() }
+        else if a == "--watch" && i + 1 < args.len() { watch = args[i + 1].clone() }
+        else if a == "--press" && i + 1 < args.len() { script = steps_of(args[i + 1]) }
         else if looks_like_url(a) { links.push(a) }
     }
-    let code = provide { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Proc, Net, Shell } { run(links, leave, home) }
+    let code = provide { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk, Proc, Net, Shell } { run(links, leave, home, watch, script) }
     if code != 0 { std.sys.Stdio.eprintln("leech: this Mac could not open a Metal window (${code})") }
     code
 }

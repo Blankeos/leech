@@ -15,6 +15,12 @@ A native Mac app that pulls video and audio off the web: a front end for yt-dlp,
 
 Blood lives in `~/.blood/bin`; the justfile and the scripts add it to the PATH.
 
+Trying the real thing without a hand on it (`build/leech` takes these):
+
+- `--home DIR`: settings, queue and helpers live in `DIR` instead of Application Support.
+- `LINK... --leave`: downloads the links and quits. Fetches yt-dlp first when there is none.
+- `--watch DIR`: runs everything for real but draws off screen, so no window opens. With it, `--press "2:Shot=start 4:PauseAll 6:Shot=paused 9:Quit"` sends presses at those seconds: the same messages a click sends (see `press_of` in `main.blood`), `Shot=name` saves `DIR/name.png`, `Calm` turns Reduce Motion on.
+
 ## Files
 
 One file per concern. Tests sit beside the file they test, as `name_tests.blood`.
