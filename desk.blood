@@ -6,6 +6,7 @@ pub extern service Desk {
     fn window_setup() = "leech_window_setup"
     fn reduce_motion() -> u64 = "leech_reduce_motion"
     fn folder(which: u64, mut out: [u8]) -> u64 = "leech_folder"
+    fn logo(mut out: [u8]) -> u64 = "leech_logo"
     fn clipboard_count() -> u64 = "leech_clipboard_count"
     fn reveal(path: [u8]) = "leech_reveal"
     fn open(path: [u8]) = "leech_open"
@@ -71,4 +72,28 @@ pub extern service Shell {
     fn menu_setup() = "leech_menu_setup"
     fn menu_take() -> u64 = "leech_menu_take"
     fn quitting() -> u64 = "leech_quitting"
+}
+
+pub const LOGO_PX: u64 = 128
+
+/// The app's logo as a picture the window can draw. `none` when it cannot be found or read.
+pub fn load_logo(mut sh: ui.Window) -> ui.ImageId needs { ui.WindowHost, Desk, Net, Gpu } {
+    let out: Vec<u8> = Vec.filled(2048, 0u8)
+    let n = { let into: [u8] = out.slice_mut(0, 2048); Desk.logo(mut into) }
+    if n == 0 { return ui.ImageId.none() }
+    let path = std.text.from_utf8_lossy(out.view_of()[0..n])
+    let h = Net.thumb_start(path, LOGO_PX, LOGO_PX)
+    if h == 0 { return ui.ImageId.none() }
+    // A local file decodes in a few milliseconds; give up after three seconds.
+    let until = Gpu.now() + 3000000000
+    while Net.thumb_status(h) < 0 && Gpu.now() < until {}
+    let image = ui.ImageId.none()
+    if Net.thumb_status(h) == 0 {
+        let size = LOGO_PX * LOGO_PX * 4
+        let px: Vec<u8> = Vec.filled(size, 0u8)
+        let got = { let into: [u8] = px.slice_mut(0, size); Net.thumb_read(h, mut into) }
+        if got == size { image = sh.upload_image(px.view_of(), LOGO_PX, LOGO_PX) }
+    }
+    Net.thumb_free(h)
+    image
 }

@@ -51,6 +51,20 @@ size_t leech_folder(uint64_t which, uint8_t *out, size_t cap) {
     return put(path ?: @"", out, cap);
 }
 
+// Where the app's own logo is: inside the bundle, or in `assets` beside a bare binary or the folder it
+// was started from. Empty when it cannot be found.
+size_t leech_logo(uint8_t *out, size_t cap) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *path = [NSBundle.mainBundle pathForResource:@"icon" ofType:@"icns"];
+    if (!path) {
+        NSString *beside = [[NSBundle.mainBundle.executablePath stringByDeletingLastPathComponent] stringByDeletingLastPathComponent];
+        NSArray<NSString *> *tries = @[[beside stringByAppendingPathComponent:@"assets/icon.icns"],
+                                       [fm.currentDirectoryPath stringByAppendingPathComponent:@"assets/icon.icns"]];
+        for (NSString *one in tries) if ([fm fileExistsAtPath:one]) { path = one; break; }
+    }
+    return put(path ?: @"", out, cap);
+}
+
 // Changes every time something new is copied, so the clipboard is only read when it has changed.
 uint64_t leech_clipboard_count(void) { return (uint64_t)NSPasteboard.generalPasteboard.changeCount; }
 
