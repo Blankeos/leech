@@ -1,247 +1,481 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>Leech promo</title>
-<style>html,body{margin:0;background:#0e0608}canvas{display:block}</style>
-<canvas id="c" width="1920" height="1080"></canvas>
+<style>html,body{margin:0;background:#0b0406;overflow:hidden}canvas{position:absolute;left:0;top:0;display:block}</style>
+<canvas id="gl" width="1920" height="1080"></canvas>
+<canvas id="ui" width="1920" height="1080"></canvas>
+<script id="frag" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+out vec4 o;
+uniform vec2 R;
+uniform float T;          // seconds since the film began
+uniform int S;            // which scene
+uniform vec4 U[4];        // what the scene needs, see the scenes below
+uniform vec4 BX[3];       // tiles: x, y, z, size
+uniform vec4 BR[3];       // tiles: turn about y, about x, which picture, unused
+uniform vec4 PN[3];       // flat cards: x, y, size, turn about z
+uniform vec4 PT[3];       // flat cards: turn about y, about x, how solid, unused
+uniform vec4 CROP;        // the part of the footage shown: u0, v0, u1, v1
+uniform sampler2D LOGO, FILM, ATLAS, CARD;
+
+const vec3 FRESH = vec3(0.86, 0.07, 0.11);
+const vec3 BODY = vec3(0.55, 0.02, 0.05);
+const vec3 DEEP = vec3(0.2, 0.0, 0.02);
+const vec3 KEY = vec3(-0.45, 0.72, 0.53);
+const float HL = 1.9, BR_ = 0.34;
+
+mat2 rot(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float sdRoundBox(vec3 p, vec3 b, float r) { vec3 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0) - r; }
+float sdRoundCone(vec3 p, float r1, float r2, float h) {
+  vec2 q = vec2(length(p.xz), p.y);
+  float b = (r1 - r2) / h, a = sqrt(1.0 - b * b), k = dot(q, vec2(-b, a));
+  if (k < 0.0) return length(q) - r1;
+  if (k > a * h) return length(q - vec2(0.0, h)) - r2;
+  return dot(q, vec2(a, b)) - r1;
+}
+
+vec3 tileLocal(vec3 p, int i) {
+  vec3 q = (p - BX[i].xyz) / max(BX[i].w, 0.001);
+  q.xz *= rot(BR[i].x);
+  q.yz *= rot(BR[i].y);
+  return q;
+}
+float tile(vec3 p, int i) {
+  if (BX[i].w <= 0.001) return 9.0;
+  return sdRoundBox(tileLocal(p, i), vec3(0.62, 0.62, 0.1), 0.13) * BX[i].w;
+}
+vec3 beamSpace(vec3 p) { p.y -= 0.02; p.yz *= rot(0.3); p.xz *= rot(U[1].w); return p / max(U[1].z, 0.001); }
+vec3 vialSpace(vec3 p) { p.y -= 0.17; p.xy *= rot(U[1].x); return p / max(U[0].w, 0.001); }
+
+// Everything solid. Returns the distance and what it is: 1 blood, 2 to 4 a tile.
+vec2 map(vec3 p) {
+  vec2 d = vec2(9.0, 0.0);
+  if (S == 0 || S == 5) {
+    if (U[0].z > 0.001) {
+      vec3 q = (p - vec3(U[0].xy, 0.0)) / U[0].z;
+      q.y /= 1.0 - U[0].w; q.xz /= 1.0 + U[0].w * 0.6;
+      d = vec2(sdRoundCone(q + vec3(0.0, 0.32, 0.0), 0.42, 0.03, 0.86) * U[0].z * 0.7, 1.0);
+    }
+    float b = tile(p, 0); if (b < d.x) d = vec2(b, 2.0);
+  } else if (S == 1) {
+    vec3 q = vialSpace(p);
+    float inner = length(vec3(q.x, q.y - clamp(q.y, -0.42, 0.9), q.z)) - 0.355;
+    float top = U[0].x + U[0].y * sin(q.x * 9.0 + T * 8.0) * cos(q.z * 7.0 + T * 3.0);
+    d = vec2(max(inner, q.y - top) * U[0].w * 0.8, 1.0);
+  } else if (S == 2) {
+    vec3 q = beamSpace(p);
+    float xf = -HL + 2.0 * HL * U[0].x;
+    float behind = xf - q.x;
+    float reach = mix(0.24, 1.15, U[0].y) * (1.0 - 0.85 * U[0].w);
+    float rise = clamp(behind / reach, 0.0, 1.0);
+    float nose = sqrt(max(1.0 - (1.0 - rise) * (1.0 - rise), 0.0));
+    float go = T * U[1].x;
+    float ang = atan(q.y, q.z);
+    float n = sin((q.x - go * 0.9) * 6.0 + ang) * 0.5 + sin((q.x - go * 1.5) * 11.0 - ang * 2.0 + 1.7) * 0.3 + sin((q.x - go * 2.6) * 17.0 + ang) * 0.22 * U[0].z;
+    float body = mix(0.86 + (0.055 + 0.08 * U[0].z) * n, 1.0, U[0].w);
+    float rl = (BR_ - 0.045) * nose * clamp(body, 0.0, 1.0);
+    float lq = max(length(q.yz) - rl, -behind);
+    float inner = length(vec3(q.x - clamp(q.x, -HL, HL), q.y, q.z)) - (BR_ - 0.04);
+    d = vec2(max(lq, inner) * U[1].z * 0.5, 1.0);
+  } else if (S == 4) {
+    for (int i = 0; i < 3; i++) { float b = tile(p, i); if (b < d.x) d = vec2(b, 2.0 + float(i)); }
+  }
+  return d;
+}
+// The glass around the liquid.
+float glass(vec3 p) {
+  if (S == 1) {
+    vec3 q = vialSpace(p);
+    float shell = abs(length(vec3(q.x, q.y - clamp(q.y, -0.42, 0.95), q.z)) - 0.41) - 0.012;
+    shell = max(shell, q.y - 0.95);
+    float lip = length(vec2(length(q.xz) - 0.41, q.y - 0.95)) - 0.035;
+    return min(shell, lip) * U[0].w;
+  }
+  if (S == 2) {
+    vec3 q = beamSpace(p);
+    return (abs(length(vec3(q.x - clamp(q.x, -HL, HL), q.y, q.z)) - BR_) - 0.012) * U[1].z;
+  }
+  return 9.0;
+}
+vec3 normalOf(vec3 p) { vec2 e = vec2(0.0015, 0.0); return normalize(vec3(map(p + e.xyy).x - map(p - e.xyy).x, map(p + e.yxy).x - map(p - e.yxy).x, map(p + e.yyx).x - map(p - e.yyx).x)); }
+vec3 glassNormal(vec3 p) { vec2 e = vec2(0.0015, 0.0); return normalize(vec3(glass(p + e.xyy) - glass(p - e.xyy), glass(p + e.yxy) - glass(p - e.yxy), glass(p + e.yyx) - glass(p - e.yyx))); }
+
+// Soft strips of light for anything glossy to mirror.
+float room(vec3 r) {
+  return smoothstep(0.55, 0.95, r.y) * 0.9 + smoothstep(0.12, 0.0, abs(r.x + 0.55 - r.y * 0.3)) * smoothstep(-0.2, 0.5, r.y) * 0.8 + smoothstep(0.06, 0.0, abs(r.x - 0.75)) * 0.35;
+}
+vec3 bloodLit(vec3 n, vec3 rd) {
+  float diff = clamp(dot(n, KEY), 0.0, 1.0);
+  vec3 c = mix(DEEP, BODY, smoothstep(-0.3, 0.6, dot(n, KEY)));
+  c = mix(c, FRESH, diff * diff);
+  vec3 r = reflect(rd, n);
+  c += vec3(1.0, 0.86, 0.84) * (pow(clamp(dot(r, KEY), 0.0, 1.0), 48.0) * 0.9 + room(r) * 0.16);
+  c += vec3(1.0, 0.25, 0.22) * pow(1.0 - clamp(dot(n, -rd), 0.0, 1.0), 3.0) * 0.45;
+  return c;
+}
+
+// A flat rounded card standing in space. Returns how much of this pixel it covers.
+float card(vec3 ro, vec3 rd, vec3 c, vec3 turn, vec2 half_, float corner, out vec2 uv, out vec3 n) {
+  vec3 a = ro - c, b = rd;
+  a.xy *= rot(-turn.z); b.xy *= rot(-turn.z);
+  a.xz *= rot(turn.y); b.xz *= rot(turn.y);
+  a.yz *= rot(turn.x); b.yz *= rot(turn.x);
+  uv = vec2(0.0); n = vec3(0.0, 0.0, 1.0);
+  if (abs(b.z) < 0.0001) return 0.0;
+  float t = -a.z / b.z;
+  if (t < 0.0) return 0.0;
+  vec2 h = (a + b * t).xy;
+  vec2 q = abs(h) - half_ + corner;
+  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - corner;
+  uv = h / half_ * 0.5 + 0.5;
+  vec3 m = vec3(0.0, 0.0, 1.0);
+  m.yz *= rot(-turn.x); m.xz *= rot(-turn.y); m.xy *= rot(turn.z);
+  n = m;
+  return smoothstep(0.004, -0.004, d);
+}
+float cardGlow(vec3 ro, vec3 rd, vec3 c, vec3 turn, vec2 half_) {
+  vec3 a = ro - c, b = rd;
+  a.xz *= rot(turn.y); b.xz *= rot(turn.y);
+  a.yz *= rot(turn.x); b.yz *= rot(turn.x);
+  float t = -a.z / b.z;
+  vec2 q = abs((a + b * t).xy) - half_;
+  return length(max(q, 0.0));
+}
+
+void main() {
+  vec2 px = gl_FragCoord.xy;
+  vec2 uv = (px - 0.5 * R) / R.y;
+  vec3 ro = vec3(0.0, 0.0, 6.0), rd = normalize(vec3(uv, -2.2));
+
+  // The room: almost black and warm, a little light behind whatever is on show.
+  vec2 focus = uv - vec2(0.0, 0.1);
+  vec3 col = mix(vec3(0.075, 0.02, 0.03), vec3(0.028, 0.009, 0.013), smoothstep(0.0, 0.85, length(focus * vec2(0.75, 1.0))));
+  col += vec3(0.16, 0.012, 0.03) * exp(-dot(focus, focus) * 5.0) * U[3].x;
+
+  if (S == 3) {
+    // The app's own window, leaning in space.
+    vec3 c = vec3(0.0, 0.2, 0.0), turn = vec3(U[0].y, U[0].x, 0.0);
+    vec2 half_ = vec2(1.82, 0.91) * U[0].z, tuv; vec3 n;
+    float g = cardGlow(ro, rd, c, turn, half_);
+    col += vec3(0.32, 0.015, 0.045) * exp(-g * 3.2) * 0.9 * U[0].w;
+    float back = card(ro, rd, c - vec3(0.03, 0.035, 0.06), turn, half_, 0.07, tuv, n);
+    col = mix(col, vec3(0.2, 0.012, 0.03), back * U[0].w);
+    float a = card(ro, rd, c, turn, half_, 0.07, tuv, n) * U[0].w;
+    vec2 f = mix(CROP.xy, CROP.zw, vec2(tuv.x, 1.0 - tuv.y));
+    vec3 shot = texture(FILM, f).rgb;
+    float sheen = smoothstep(0.22, 0.0, abs(tuv.x + tuv.y * 0.35 - U[1].x));
+    shot += vec3(1.0, 0.9, 0.88) * sheen * 0.1;
+    vec2 e = min(tuv, 1.0 - tuv) * half_ * 2.0;
+    shot += vec3(1.0, 0.8, 0.8) * smoothstep(0.012, 0.0, min(e.x, e.y)) * 0.25;
+    col = mix(col, shot, a);
+  } else {
+    float t = 3.0; vec2 hit = vec2(9.0, 0.0);
+    for (int i = 0; i < 110; i++) {
+      hit = map(ro + rd * t);
+      if (hit.x < 0.0012 || t > 10.0) break;
+      t += hit.x;
+    }
+    if (S == 2) {
+      // Light spills from the liquid's leading edge.
+      vec3 fq = vec3(-HL + 2.0 * HL * U[0].x, 0.0, 0.0);
+      vec3 bq = beamSpace(ro + rd * 6.0);
+      float near = length((bq - fq) * vec3(0.55, 1.0, 1.0));
+      col += vec3(0.5, 0.03, 0.06) * exp(-near * near * 4.0) * (0.35 + 0.65 * U[0].y) * U[1].z * step(0.004, U[0].x);
+      col += vec3(1.0, 0.5, 0.45) * U[1].y * exp(-abs(bq.y) * 3.0) * 0.5;
+    }
+    if (hit.x < 0.0012 && t <= 10.0) {
+      vec3 p = ro + rd * t, n = normalOf(p);
+      if (hit.y < 1.5) {
+        col = bloodLit(n, rd);
+        if (S == 2) col += vec3(0.9, 0.45, 0.4) * U[1].y;
+      } else {
+        int i = int(hit.y - 2.0 + 0.5);
+        vec3 q = tileLocal(p, i), m = n;
+        m.xz *= rot(BR[i].x); m.yz *= rot(BR[i].y);
+        vec3 r = reflect(rd, n);
+        float diff = clamp(dot(n, KEY), 0.0, 1.0);
+        vec3 side = vec3(0.3, 0.02, 0.05) * (0.35 + 0.9 * diff) + vec3(1.0, 0.8, 0.8) * room(r) * 0.25;
+        col = side;
+        if (m.z > 0.55) {
+          vec2 tuv = q.xy / 1.24 + 0.5;
+          vec4 face;
+          if (S == 4) { face = texture(ATLAS, vec2((tuv.x + BR[i].z) / 3.0, 1.0 - tuv.y)); }
+          else { vec2 l = (tuv - 0.5) * 0.83 + 0.5; face = texture(LOGO, vec2(l.x, 1.0 - l.y)); }
+          vec3 lit = face.rgb * (0.82 + 0.3 * diff) + vec3(1.0, 0.9, 0.88) * (room(r) * 0.12 + pow(clamp(dot(r, KEY), 0.0, 1.0), 40.0) * 0.35);
+          col = mix(side, lit, face.a * smoothstep(0.55, 0.7, m.z));
+        }
+      }
+    }
+    // Glass in front of the liquid: mostly a rim of light.
+    if (S == 1 || S == 2) {
+      float tg = 3.0, dg = 9.0;
+      for (int i = 0; i < 80; i++) { dg = glass(ro + rd * tg); if (dg < 0.0012 || tg > 10.0) break; tg += dg; }
+      if (dg < 0.0012 && tg <= 10.0) {
+        vec3 n = glassNormal(ro + rd * tg), r = reflect(rd, n);
+        float fres = pow(1.0 - clamp(dot(n, -rd), 0.0, 1.0), 2.5);
+        col = col * 0.93 + vec3(0.05, 0.008, 0.014);
+        col += vec3(1.0, 0.86, 0.86) * (fres * 0.34 + pow(clamp(dot(r, KEY), 0.0, 1.0), 60.0) * 0.9 + room(r) * 0.1);
+      }
+    }
+    if (S == 1) {
+      // Link cards, tumbling in.
+      for (int i = 0; i < 3; i++) {
+        if (PT[i].z <= 0.001) continue;
+        vec2 tuv; vec3 n;
+        vec2 half_ = vec2(0.62, 0.2) * PN[i].z;
+        float a = card(ro, rd, vec3(PN[i].xy, 0.7), vec3(PT[i].y, PT[i].x, PN[i].w), half_, 0.07 * PN[i].z, tuv, n) * PT[i].z;
+        vec3 face = texture(CARD, vec2(tuv.x, 1.0 - tuv.y)).rgb;
+        face *= 0.8 + 0.3 * clamp(dot(n, KEY), 0.0, 1.0);
+        face += vec3(1.0) * room(reflect(rd, n)) * 0.12;
+        col = mix(col, face, a);
+      }
+    }
+  }
+  col *= 1.0 - 0.35 * dot(uv * vec2(0.62, 1.0), uv * vec2(0.62, 1.0));
+  col += (hash(px + floor(T * 60.0) * 17.0) - 0.5) * 0.014;
+  o = vec4(col, 1.0);
+}
+</script>
 <script>
-// The whole film is drawn from a frame number, so any frame can be rendered alone.
-// Assets come from a folder given as ?assets=: logo.png, options.jpg, playlist.jpg, film/fNNN.jpg.
-const FPS = 30, TOTAL = 780, W = 1920, H = 1080;
-const NIGHT = '#0e0608', BLOOD = '#cc1c30', EMBER = '#ff8470', BONE = '#f4ebdd';
-const MONO = '"SF Mono", Menlo, monospace';
+// The whole film is drawn from a frame number, so any frame can be rendered alone and twice the same.
+// Assets come from a folder given as ?assets=: logo.png and film/fNNN.jpg, both made by the app.
+const params = new URLSearchParams(location.search);
+const FPS = Number(params.get('fps') || 60), W = 1920, H = 1080;
+const assets = params.get('assets') || 'assets';
+const BLOOD = '#cf1b31', BONE = '#f4ebdd';
 const HEAD = '"HelveticaNeue-CondensedBlack", "Helvetica Neue", Impact, sans-serif';
-const TEXT = '-apple-system, "Helvetica Neue", sans-serif';
-const assets = new URLSearchParams(location.search).get('assets') || 'assets';
-const ctx = document.getElementById('c').getContext('2d');
+const MONO = '"SF Mono", Menlo, monospace';
+
+// Every moment something lands, in seconds. The sound is written from this same list (sound.py reads it).
+const CUES = /*cues*/{
+  "length": 27.0,
+  "scenes": [0.0, 3.7, 8.1, 13.4, 18.3, 22.1],
+  "land": 0.78, "logo": 1.2, "name": 1.62, "tag": 2.05,
+  "vial": 3.95, "paste": 4.25, "cards": [4.45, 5.3, 6.15], "fall": 0.82, "full": 7.2,
+  "channel": 8.35, "flow": 8.6, "surges": [[9.0, 0.17], [9.75, 0.38], [10.5, 0.61], [11.25, 0.84], [12.0, 1.0]],
+  "window": 13.65, "many": 14.0, "film_from": 236, "film_rate": 30,
+  "tiles": [18.55, 18.8, 19.05], "ready": 19.4,
+  "end_logo": 22.35, "end_name": 22.85, "end_link": 23.35, "fade": 26.4
+}/*end*/;
+const TOTAL = Math.round(CUES.length * FPS);
+
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const mix = (a, b, x) => a + (b - a) * x;
+const out3 = (x) => 1 - Math.pow(1 - clamp(x), 3);
+// A spring let go at `start`: runs a touch past 1 and settles once. Never a straight line.
+function spring(t, start, pull = 13, grip = 0.56) {
+  const x = t - start; if (x <= 0) return 0;
+  const wd = pull * Math.sqrt(1 - grip * grip);
+  return 1 - Math.exp(-grip * pull * x) * (Math.cos(wd * x) + (grip * pull / wd) * Math.sin(wd * x));
+}
+const soft = (t, start) => spring(t, start, 9, 0.8);
+
+// The same spring the app's veins use (surge.blood), stepped the same way.
+function surge(t) {
+  let at = 0, speed = 0, stir = 0, want = 0, done = false;
+  const step = 1 / 240, n = Math.floor(t / step + 1e-6);
+  for (let i = 0; i < n; i++) {
+    const now = i * step;
+    for (const [when, value] of CUES.surges) if (now >= when) { want = value; done = value >= 1; }
+    const target = done ? 1 : Math.min(want, 0.985);
+    speed += (144 * (target - at) - 2 * 0.62 * 12 * speed) * step;
+    at += speed * step;
+    const cap = done ? 1 : 0.985;
+    if (at > cap) { at = cap; if (speed > 0) speed = 0; }
+    if (at < 0) { at = 0; if (speed < 0) speed = 0; }
+    const lively = Math.min(Math.abs(speed) / 0.5, 1);
+    stir = lively > stir ? stir + (lively - stir) * 0.2 : stir * (1 - 2.4 * step);
+  }
+  return { at, speed, stir, stretch: Math.min(Math.abs(speed) / 0.5, 1), want, done };
+}
+
+// ---- WebGL ----
+const glc = document.getElementById('gl');
+const gl = glc.getContext('webgl2', { preserveDrawingBuffer: true, antialias: false });
+function shader(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+const prog = gl.createProgram();
+gl.attachShader(prog, shader(gl.VERTEX_SHADER, '#version 300 es\nin vec2 p;void main(){gl_Position=vec4(p,0.,1.);}'));
+gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, document.getElementById('frag').textContent));
+gl.linkProgram(prog);
+if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+gl.useProgram(prog);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+const loc = (n) => gl.getUniformLocation(prog, n);
+const textures = {};
+['LOGO', 'FILM', 'ATLAS', 'CARD'].forEach((name, i) => {
+  const t = gl.createTexture(); textures[name] = [t, i];
+  gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([20, 6, 9, 255]));
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.uniform1i(loc(name), i);
+});
+function upload(name, source) {
+  const [t, i] = textures[name];
+  gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  gl.generateMipmap(gl.TEXTURE_2D);
+}
 const images = {};
 function load(name) {
-  if (images[name]) return images[name];
-  const p = new Promise((done) => { const i = new Image(); i.onload = () => done(i); i.onerror = () => done(null); i.src = `${assets}/${name}`; });
-  images[name] = p; return p;
-}
-const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
-const ease = (x) => { x = clamp(x); return 1 - Math.pow(1 - x, 3); };
-const inout = (x) => { x = clamp(x); return x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
-const span = (t, a, b) => clamp((t - a) / (b - a));
-const bone = (a) => `rgba(244,235,221,${a})`;
-
-// Chapters: [start second, label]. A wipe covers each change.
-const CH = [[0, 'ONE LINK AT A TIME'], [4.0, 'A YT-DLP APP FOR MAC'], [8.7, 'THE QUEUE'], [17.5, 'PRESETS AND KNOBS'], [22.0, 'OPEN SOURCE']];
-const chapterAt = (t) => { let n = 0; for (let i = 0; i < CH.length; i++) if (t >= CH[i][0]) n = i; return n; };
-
-function type(text, x, y, t, start, rate, font, color) {
-  ctx.font = font; ctx.fillStyle = color; ctx.textBaseline = 'alphabetic';
-  const n = Math.floor(clamp((t - start) * rate, 0, text.length));
-  const shown = text.slice(0, n);
-  ctx.fillText(shown, x, y);
-  return { w: ctx.measureText(shown).width, done: n >= text.length, started: t >= start };
+  if (!images[name]) images[name] = new Promise((done) => { const i = new Image(); i.onload = () => done(i); i.onerror = () => done(null); i.src = `${assets}/${name}`; });
+  return images[name];
 }
 
-function hud(t, logo) {
-  const n = chapterAt(t);
-  ctx.save();
-  if (logo) ctx.drawImage(logo, 44, 28, 44, 44);
-  ctx.font = `700 17px ${MONO}`; ctx.fillStyle = BONE; ctx.textBaseline = 'middle';
-  ctx.fillText('LEECH', 96, 51);
-  ctx.font = `500 14px ${MONO}`; ctx.fillStyle = bone(.45);
-  ctx.fillText(CH[n][1], 200, 51);
-  ctx.textAlign = 'right'; ctx.fillStyle = bone(.8); ctx.font = `600 15px ${MONO}`;
-  ctx.fillText(`0${n + 1}  /  05`, W - 56, 51);
-  // The ruler along the bottom, with a playhead.
-  const y = H - 62, x0 = 56, x1 = W - 56;
-  ctx.fillStyle = bone(.12);
-  for (let i = 0; i <= 130; i++) { const x = x0 + (x1 - x0) * i / 130; ctx.fillRect(x, y + (i % 5 ? 3 : 0), 1.5, i % 5 ? 4 : 10); }
-  const px = x0 + (x1 - x0) * t / (TOTAL / FPS);
-  ctx.fillStyle = BLOOD; ctx.fillRect(px - 1.5, y - 8, 3, 22);
-  const s = Math.floor(t), f = Math.floor((t - s) * FPS);
-  ctx.font = `500 14px ${MONO}`; ctx.fillStyle = bone(.55);
-  ctx.fillText(`00:${String(s).padStart(2, '0')}:${String(f).padStart(2, '0')}`, x1, y + 34);
-  ctx.restore();
+// ---- pictures drawn once: the three format tiles and the link card ----
+function atlas() {
+  const c = document.createElement('canvas'); c.width = 1536; c.height = 512; const x = c.getContext('2d');
+  const names = ['H.264', 'PRORES', 'WAV'];
+  names.forEach((name, i) => {
+    const hot = i === 1;
+    x.fillStyle = hot ? BLOOD : '#1a070b'; x.fillRect(i * 512, 0, 512, 512);
+    x.strokeStyle = hot ? '#ff8a80' : 'rgba(207,27,49,.9)'; x.lineWidth = 10;
+    x.beginPath(); x.roundRect(i * 512 + 34, 34, 444, 444, 70); x.stroke();
+    x.fillStyle = BONE; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.font = `${name.length > 5 ? 118 : 150}px ${HEAD}`;
+    x.fillText(name, i * 512 + 256, 268);
+  });
+  return c;
+}
+function linkCard() {
+  const c = document.createElement('canvas'); c.width = 1024; c.height = 330; const x = c.getContext('2d');
+  x.fillStyle = BONE; x.fillRect(0, 0, 1024, 330);
+  x.fillStyle = BLOOD; x.beginPath(); x.arc(165, 165, 100, 0, 7); x.fill();
+  x.strokeStyle = BONE; x.lineWidth = 20; x.lineCap = 'round';
+  for (const s of [-1, 1]) { x.save(); x.translate(165 + s * 24, 165 - s * 24); x.rotate(-Math.PI / 4); x.beginPath(); x.roundRect(-44, -22, 88, 44, 22); x.stroke(); x.restore(); }
+  x.fillStyle = '#1a070b'; x.font = `bold 120px ${MONO}`; x.textBaseline = 'middle'; x.fillText('https://', 320, 170);
+  return c;
 }
 
-// A sheet of blood that crosses the frame in stepped bands. p goes 0 to 1; the change of scene hides at .5.
-function wipe(p) {
-  if (p <= 0 || p >= 1) return;
-  const bands = 9, top = 96, bottom = H - 96, bh = (bottom - top) / bands;
-  for (let i = 0; i < bands; i++) {
-    const lag = (Math.sin(i * 12.9898) * 43758.5453 % 1 + 1) % 1 * .22;
-    const a = inout(span(p, lag * .5, .5 + lag * .5));
-    const b = inout(span(p, .5 + lag * .5, 1));
-    const x0 = 56 + (W - 112) * b, x1 = 56 + (W - 112) * a;
-    ctx.fillStyle = i === 4 ? '#f23355' : BLOOD;
-    ctx.fillRect(x0, top + i * bh - .5, Math.max(0, x1 - x0), bh + 1);
+// ---- the 2D layer: words and the wipes ----
+const ui = document.getElementById('ui').getContext('2d');
+function words(text, y, size, t, start, opts = {}) {
+  const s = spring(t, start); if (t <= start) return;
+  ui.save();
+  ui.globalAlpha = clamp((t - start) * 7) * (opts.alpha ?? 1);
+  ui.translate(W / 2, y + (1 - s) * 90); ui.scale(0.9 + 0.1 * s, 0.9 + 0.1 * s);
+  ui.font = `${opts.bold ? 'bold ' : ''}${size}px ${opts.font || HEAD}`; ui.textAlign = 'center'; ui.textBaseline = 'middle';
+  if ('letterSpacing' in ui) ui.letterSpacing = `${opts.track ?? 2}px`;
+  if (opts.box) {
+    const w = ui.measureText(text).width + size * 0.9, h = size * 1.7;
+    ui.fillStyle = BLOOD; ui.beginPath(); ui.roundRect(-w / 2, -h / 2, w, h, 14); ui.fill();
   }
+  ui.fillStyle = opts.color || BONE; ui.fillText(text, 0, size * 0.04);
+  ui.restore();
 }
-
-function highlight(text, x, y, font, on) {
-  ctx.font = font; const w = ctx.measureText(text).width;
-  if (on > 0) { ctx.fillStyle = BLOOD; ctx.fillRect(x - 12, y - 62, (w + 24) * ease(on), 80); }
-  ctx.fillStyle = on > .5 ? NIGHT : BONE; ctx.fillText(text, x, y);
+// A curtain of blood comes down over one scene and runs off the next. x is 0 to 1 across the change.
+function wipe(x) {
+  if (x <= 0 || x >= 1) return;
+  const edge = (p, seed) => (px) => {
+    const y = mix(-260, H + 260, p);
+    return y + 46 * Math.sin(px * 0.0052 + seed) + 150 * Math.pow(Math.max(0, Math.sin(px * 0.0146 + seed * 2.1)), 6) + 70 * Math.pow(Math.max(0, Math.sin(px * 0.031 + seed)), 10);
+  };
+  const lead = edge(out3(x / 0.56), 1.3), trail = edge(Math.pow(clamp((x - 0.44) / 0.56), 2.2), 4.1);
+  const g = ui.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#a70f24'); g.addColorStop(1, '#de2138');
+  ui.fillStyle = g; ui.beginPath();
+  for (let px = 0; px <= W; px += 12) ui.lineTo(px, lead(px));
+  for (let px = W; px >= 0; px -= 12) ui.lineTo(px, Math.min(trail(px) - 240, lead(px)));
+  ui.closePath(); ui.fill();
+  ui.strokeStyle = 'rgba(255,150,140,.55)'; ui.lineWidth = 7; ui.beginPath();
+  for (let px = 0; px <= W; px += 12) ui.lineTo(px, lead(px) - 5);
+  ui.stroke();
 }
+const WIPE = 0.56;
 
-function scene1(t) {
-  const f = `700 64px ${MONO}`;
-  const a = type('EDITORS PULL FOOTAGE ALL DAY.', 110, 330, t, .25, 26, f, BONE);
-  const b = type('ONE LINK ', 110, 430, t, 1.5, 26, f, BONE);
-  if (b.done) {
-    const rest = 'AT A TIME.';
-    const n = Math.floor(clamp((t - 1.95) * 26, 0, rest.length));
-    highlight(rest.slice(0, n), 110 + b.w, 430, f, span(t, 2.45, 2.75));
+// ---- the scenes ----
+function draw(frame) {
+  const t = frame / FPS;
+  let s = 0; for (let i = 0; i < CUES.scenes.length; i++) if (t >= CUES.scenes[i]) s = i;
+  const U = new Float32Array(16), BX = new Float32Array(12), BR = new Float32Array(12), PN = new Float32Array(12), PT = new Float32Array(12);
+  let crop = [0, 0, 1, 1], film = null;
+  U[12] = 1;
+  ui.clearRect(0, 0, W, H);
+
+  if (s === 0) {
+    // A drop falls, lands, and turns out to be the logo.
+    const fall = clamp(t / CUES.land), y = mix(2.6, 0.42, fall * fall);
+    const landed = t - CUES.land;
+    const squash = landed > 0 ? 0.34 * Math.exp(-landed * 7) * Math.cos(landed * 22) : -0.12 * fall;
+    const leave = out3((t - CUES.logo + 0.1) / 0.22);
+    U.set([0, y - (landed > 0 ? Math.abs(squash) * 0.2 : 0), 0.95 * (1 - leave), squash]);
+    const pop = spring(t, CUES.logo - 0.06, 15, 0.5);
+    BX.set([0, 0.44 + 0.02 * Math.sin(t * 1.3), 0, 0.84 * pop]);
+    BR.set([(1 - soft(t, CUES.logo)) * 2.4 + 0.3 * Math.sin(t * 0.9 + 0.4), -0.1 + 0.05 * Math.sin(t * 1.1), 0, 0]);
+    words('LEECH', 815, 240, t, CUES.name, { track: 6 });
+    words('YT-DLP FOR MAC', 965, 74, t, CUES.tag, { track: 10, color: '#ff8a80' });
+  } else if (s === 1) {
+    // Links drop into a vial, and it fills.
+    let level = -0.42, slosh = 0, lean = 0;
+    CUES.cards.forEach((start, i) => {
+      const k = clamp((t - start) / CUES.fall), side = i % 2 ? 1 : -1;
+      const hitT = start + CUES.fall;
+      level += 0.4 * spring(t, hitT - 0.05, 11, 0.42);
+      if (t > hitT) { const a = Math.exp(-(t - hitT) * 4.5); slosh += 0.05 * a; lean += side * 0.05 * a * Math.cos((t - hitT) * 15); }
+      if (t < start || k >= 1) return;
+      // In from the side and held large for a beat, then up, over and into the mouth.
+      const a = spring(t, start, 12, 0.6), b0 = clamp((k - 0.5) / 0.5), b = b0 * b0 * (3 - 2 * b0);
+      const x = side * mix(3.6, 1.62, a) * (1 - b);
+      const y = mix(mix(0.2, 0.36, a), 0.84, b) + 0.26 * Math.sin(Math.PI * b) * (1 - b * 0.6);
+      PN.set([x, y, mix(1.42, 0.34, Math.pow(b, 1.4)), side * (0.2 * (1 - a) - 0.7 * Math.sin(Math.PI * b))], i * 4);
+      PT.set([side * (0.9 * (1 - a) + 0.25 * b), 0.12 * (1 - b), clamp((1 - k) * 14), 0], i * 4);
+    });
+    const full = t > CUES.full ? 0.06 * Math.exp(-(t - CUES.full) * 5) * Math.cos((t - CUES.full) * 18) : 0;
+    U.set([level, slosh + 0.006, 0, 0.75 * spring(t, CUES.vial, 14, 0.5) * (1 + full)]);
+    U.set([lean, 0, 0, 0], 4);
+    words('PASTE LINKS', 940, 170, t, CUES.paste, { track: 5 });
+  } else if (s === 2) {
+    // The main moment: the liquid beam, close up, on the app's own spring.
+    const g = surge(t);
+    const flash = g.done ? Math.exp(-(t - CUES.surges[4][0]) * 3.2) : 0;
+    U.set([g.at, g.stretch, g.stir, g.done ? out3((t - CUES.surges[4][0]) / 0.45) : 0]);
+    U.set([g.speed < 0 ? -1 : 1, flash * 0.5, spring(t, CUES.channel, 13, 0.55), 0.1 * Math.sin(t * 0.8)], 4);
+    words(`${Math.round(g.want * 100)}%`, 235, 300, t, CUES.flow, { track: 2 });
+    words('IT FLOWS', 940, 170, t, CUES.flow + 0.25, { track: 5 });
+  } else if (s === 3) {
+    // Real footage: the app's window, leaning in, close on the rows.
+    const k = soft(t, CUES.window), push = out3((t - CUES.window) / 4.6);
+    U.set([mix(-0.75, -0.16, k) + 0.03 * Math.sin(t * 0.9), mix(0.34, 0.07, k), mix(0.8, 1.0, spring(t, CUES.window, 12, 0.6)), clamp((t - CUES.window) * 8)]);
+    U.set([mix(-0.4, 1.9, out3((t - CUES.window - 0.5) / 1.6)), 0, 0, 0], 4);
+    U[12] = 0.5;
+    const zoom = mix(0.8, 0.66, push);
+    crop = [0.025, 0.15, 0.025 + zoom, 0.15 + 0.71875 * zoom];
+    film = CUES.film_from + Math.floor(Math.max(0, t - CUES.window) * CUES.film_rate);
+    words('MANY AT ONCE', 940, 170, t, CUES.many, { track: 5 });
+  } else if (s === 4) {
+    // Three tiles: what it hands the editor.
+    CUES.tiles.forEach((start, i) => {
+      const p = spring(t, start, 15, 0.48);
+      BX.set([(i - 1) * 1.5, 0.3 + 0.03 * Math.sin(t * 1.4 + i * 1.3), 0, 0.98 * p], i * 4);
+      BR.set([(1 - soft(t, start)) * 1.9 + 0.22 * Math.sin(t * 0.9 + i), -0.12 + 0.04 * Math.sin(t + i), i, 0], i * 4);
+    });
+    U[12] = 0.7;
+    words('EDIT-READY', 940, 170, t, CUES.ready, { track: 5 });
+  } else {
+    // The end card.
+    const drop = spring(t, CUES.end_logo, 12, 0.45);
+    BX.set([0, mix(2.4, 0.4, drop), 0, 0.84]);
+    BR.set([(1 - soft(t, CUES.end_logo)) * 1.6 + 0.28 * Math.sin(t * 0.9), -0.1, 0, 0]);
+    words('LEECH', 770, 210, t, CUES.end_name, { track: 6 });
+    words('github.com/Blankeos/leech', 945, 62, t, CUES.end_link, { box: true, bold: true, font: MONO, track: 0 });
   }
-  const cur = Math.floor(t * 3) % 2 === 0;
-  if (cur && t < 2.4) { ctx.fillStyle = BLOOD; ctx.fillRect(110 + (b.started ? b.w + (b.done ? ctx.measureText('AT A TIME.'.slice(0, Math.floor(clamp((t - 1.95) * 26, 0, 10)))).width : 0) : a.w) + 8, (b.started ? 430 : 330) - 54, 26, 62); }
-  // A row of links waiting, one being worked on.
-  const y = 640, n = 46, at = Math.floor(t * 2.2) % n;
-  for (let i = 0; i < n; i++) {
-    const x = 110 + i * 37;
-    ctx.fillStyle = i < at ? 'rgba(204,28,48,.55)' : i === at ? BLOOD : bone(.13);
-    ctx.fillRect(x, y, 27, 46);
-  }
-  ctx.font = `500 18px ${MONO}`; ctx.fillStyle = bone(.4);
-  ctx.fillText(`${String(at).padStart(2, '0')} OF ${n} LINKS`, 110, y + 92);
-}
+  for (let i = 1; i < CUES.scenes.length; i++) wipe((t - (CUES.scenes[i] - WIPE / 2)) / WIPE);
+  if (t > CUES.fade) { ui.fillStyle = `rgba(11,4,6,${out3((t - CUES.fade) / (CUES.length - CUES.fade - 0.1))})`; ui.fillRect(0, 0, W, H); }
 
-const scratch = document.createElement('canvas');
-function drawLogo(logo, x, y, size, rise, t) {
-  if (!logo) return;
-  // The logo is uncovered from the bottom by a rising, waving surface, like a glass being filled,
-  // and starts out drenched: the red drains off it as the level reaches the top.
-  scratch.width = size; scratch.height = size;
-  const s = scratch.getContext('2d');
-  s.clearRect(0, 0, size, size); s.globalCompositeOperation = 'source-over'; s.drawImage(logo, 0, 0, size, size);
-  s.globalCompositeOperation = 'source-atop'; s.fillStyle = `rgba(204,28,48,${.9 * (1 - ease(rise))})`; s.fillRect(0, 0, size, size);
-  ctx.save();
-  const calm = 1 - ease(rise), level = y + size - size * 1.08 * ease(rise);
-  const edge = (i) => level + Math.sin(i * .55 + t * 7) * 10 * calm + Math.sin(i * .21 - t * 4) * 6 * calm;
-  ctx.beginPath(); ctx.moveTo(x - 20, y + size + 20);
-  for (let i = 0; i <= 40; i++) ctx.lineTo(x - 20 + (size + 40) * i / 40, edge(i));
-  ctx.lineTo(x + size + 20, y + size + 20); ctx.closePath(); ctx.clip();
-  ctx.drawImage(scratch, x, y);
-  ctx.restore();
-  if (rise > 0 && rise < 1) {
-    ctx.strokeStyle = `rgba(255,132,112,${.9 * calm})`; ctx.lineWidth = 3; ctx.beginPath();
-    for (let i = 5; i <= 35; i++) { const px = x - 20 + (size + 40) * i / 40; i === 5 ? ctx.moveTo(px, edge(i)) : ctx.lineTo(px, edge(i)); }
-    ctx.stroke();
-  }
+  const paint = () => {
+    gl.uniform2f(loc('R'), W, H); gl.uniform1f(loc('T'), t); gl.uniform1i(loc('S'), s);
+    gl.uniform4fv(loc('U'), U); gl.uniform4fv(loc('BX'), BX); gl.uniform4fv(loc('BR'), BR);
+    gl.uniform4fv(loc('PN'), PN); gl.uniform4fv(loc('PT'), PT); gl.uniform4fv(loc('CROP'), crop);
+    gl.drawArrays(gl.TRIANGLES, 0, 3); gl.finish();
+  };
+  if (film === null) { paint(); return Promise.resolve(); }
+  return load(`film/f${String(Math.min(film, 479)).padStart(3, '0')}.jpg`).then((img) => { if (img) upload('FILM', img); paint(); });
 }
-
-function scene2(t, logo) {
-  const k = ease(span(t, .15, .7));
-  ctx.fillStyle = BLOOD; ctx.fillRect(110, 250, 92 * k, 34);
-  ctx.font = `700 19px ${MONO}`; ctx.fillStyle = NIGHT; if (k > .9) ctx.fillText('v0.1.0', 122, 274);
-  ctx.font = `400 250px ${HEAD}`; ctx.fillStyle = BONE;
-  ctx.save(); ctx.beginPath(); ctx.rect(100, 290, 1000 * ease(span(t, .1, .8)), 260); ctx.clip();
-  ctx.fillText('LEECH', 104, 500); ctx.restore();
-  ctx.globalAlpha = ease(span(t, .7, 1.2));
-  ctx.font = `600 40px ${TEXT}`; ctx.fillStyle = BONE;
-  ctx.fillText('Paste links. Get edit-ready files.', 110, 585);
-  ctx.globalAlpha = ease(span(t, 1.1, 1.6));
-  ctx.strokeStyle = bone(.25); ctx.lineWidth = 1.5; ctx.strokeRect(110, 630, 640, 50);
-  ctx.font = `500 18px ${MONO}`; ctx.fillStyle = bone(.7);
-  ctx.fillText('WRITTEN IN BLOOD  ·  DRIVES YT-DLP  ·  MIT', 130, 662);
-  ctx.globalAlpha = 1;
-  drawLogo(logo, 1210, 200, 560, span(t, .35, 1.9), t);
-}
-
-const STEPS = [[170, 'paste: 3 links'], [190, 'look up: titles, lengths'], [235, 'download all'], [245, '3 at once, the rest wait'], [262, 'add one more: audio wav'], [330, 'convert: prores proxy'], [380, 'done: files on disk']];
-
-function frameBox(x, y, w, h) {
-  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.7)'; ctx.shadowBlur = 60; ctx.shadowOffsetY = 24;
-  ctx.fillStyle = NIGHT; ctx.beginPath(); ctx.roundRect(x, y, w, h, 18); ctx.fill(); ctx.restore();
-  ctx.save(); ctx.beginPath(); ctx.roundRect(x, y, w, h, 18); ctx.clip();
-}
-function frameEdge(x, y, w, h) {
-  ctx.restore(); ctx.strokeStyle = bone(.16); ctx.lineWidth = 1.5; ctx.beginPath(); ctx.roundRect(x, y, w, h, 18); ctx.stroke();
-}
-
-async function scene3(t) {
-  // Real frames drawn by the app, played a little faster than life.
-  const ff = Math.min(470, Math.floor(150 + t * FPS * 1.3));
-  const img = await load(`film/f${String(ff).padStart(3, '0')}.jpg`);
-  const w = 1150, h = 800, x = 96 + (1 - ease(span(t, 0, .6))) * -60, y = 120;
-  ctx.globalAlpha = ease(span(t, 0, .4));
-  frameBox(x, y, w, h); if (img) ctx.drawImage(img, x, y, w, h); frameEdge(x, y, w, h);
-  ctx.globalAlpha = 1;
-  ctx.font = `500 15px ${MONO}`; ctx.fillStyle = bone(.4); ctx.fillText('WHAT HAPPENS', 1320, 190);
-  ctx.fillStyle = bone(.12); ctx.fillRect(1320, 206, 500, 1.5);
-  let row = 0, last = -1;
-  for (let i = 0; i < STEPS.length; i++) if (ff >= STEPS[i][0]) last = i;
-  for (let i = 0; i <= last; i++) {
-    const yy = 262 + row * 62, fresh = i === last;
-    ctx.font = `500 15px ${MONO}`; ctx.fillStyle = fresh ? BLOOD : bone(.35); ctx.fillText(String(i + 1).padStart(2, '0'), 1320, yy);
-    ctx.font = `600 24px ${MONO}`;
-    if (fresh) { const tw = ctx.measureText(STEPS[i][1]).width; ctx.fillStyle = BLOOD; ctx.fillRect(1366, yy - 28, tw + 20, 40); ctx.fillStyle = NIGHT; }
-    else ctx.fillStyle = BONE;
-    ctx.fillText(STEPS[i][1], 1376, yy);
-    row++;
-  }
-  ctx.font = `400 70px ${HEAD}`; ctx.fillStyle = BONE; ctx.globalAlpha = ease(span(t, 5.2, 5.8));
-  ctx.fillText('EVERY DOWNLOAD', 1316, 830); ctx.fillText('IS A VEIN.', 1316, 902);
-  ctx.globalAlpha = 1;
-}
-
-async function still(name, x, y, w, h, sx, sy, sw, sh) {
-  const img = await load(name);
-  frameBox(x, y, w, h); if (img) ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h); frameEdge(x, y, w, h);
-}
-
-async function scene4(t) {
-  const second = t >= 2.25, u = second ? t - 2.25 : t;
-  const tag = second ? 'PLAYLISTS AND CHANNELS' : 'FOR THE EDIT';
-  const big = second ? 'PICK' : '8', unit = second ? 'from a list' : 'presets';
-  ctx.font = `700 19px ${MONO}`; const tw = ctx.measureText(tag).width;
-  ctx.fillStyle = BLOOD; ctx.fillRect(110, 236, (tw + 24) * ease(span(u, 0, .3)), 36);
-  ctx.fillStyle = NIGHT; if (u > .2) ctx.fillText(tag, 122, 262);
-  ctx.font = `400 300px ${HEAD}`; ctx.fillStyle = BONE;
-  ctx.save(); ctx.beginPath(); ctx.rect(100, 290, 900, 300 * ease(span(u, .05, .5))); ctx.clip(); ctx.fillText(big, 104, 540); ctx.restore();
-  const bw = ctx.measureText(big).width;
-  ctx.font = `700 64px ${TEXT}`; ctx.fillStyle = BONE; ctx.globalAlpha = ease(span(u, .3, .7)); ctx.fillText(unit, 124 + bw, 540);
-  ctx.font = `600 34px ${TEXT}`;
-  ctx.fillText(second ? 'A whole playlist opens as a list.' : 'H.264 MP4  ·  ProRes proxy  ·  WAV', 110, 640);
-  ctx.font = `500 21px ${MONO}`; ctx.fillStyle = bone(.55);
-  ctx.fillText(second ? 'Pause, resume, retry, reorder. The queue survives a quit.' : 'Trim a stretch. Constant frame rate. Subtitles. SponsorBlock.', 110, 700);
-  ctx.globalAlpha = ease(span(u, .15, .6));
-  const slide = (1 - ease(span(u, .15, .7))) * 50;
-  if (second) await still('playlist.jpg', 1130 + slide, 130, 690, 604, 380, 88, 1080, 945);
-  else await still('options.jpg', 1160 + slide, 60, 640, 760, 1130, 0, 710, 843);
-  ctx.globalAlpha = 1;
-}
-
-function scene5(t, logo) {
-  drawLogo(logo, 1250, 220, 520, span(t, .1, 1.3), t);
-  ctx.font = `400 250px ${HEAD}`; ctx.fillStyle = BONE;
-  ctx.save(); ctx.beginPath(); ctx.rect(100, 250, 1000 * ease(span(t, .05, .7)), 260); ctx.clip(); ctx.fillText('LEECH', 104, 470); ctx.restore();
-  ctx.globalAlpha = ease(span(t, .5, 1)); ctx.font = `600 26px ${MONO}`; ctx.fillStyle = BONE;
-  ctx.fillText('VIDEO AND SOUND, READY FOR THE EDIT', 112, 560);
-  ctx.globalAlpha = 1;
-  const url = 'github.com/Blankeos/leech'; ctx.font = `700 34px ${MONO}`; const w = ctx.measureText(url).width;
-  ctx.fillStyle = BLOOD; ctx.fillRect(110, 610, (w + 40) * ease(span(t, .9, 1.4)), 66);
-  if (t > 1.2) { ctx.fillStyle = NIGHT; ctx.fillText(url, 130, 656); }
-  ctx.globalAlpha = ease(span(t, 1.5, 2)); ctx.font = `500 16px ${MONO}`; ctx.fillStyle = bone(.5);
-  ctx.fillText('Open source  ·  MIT  ·  for Apple silicon Macs  ·  built in Blood 0.0.20', 112, 730);
-  ctx.globalAlpha = 1;
-}
-
-window.draw = async (frame) => {
-  const t = frame / FPS, logo = await load('logo.png');
-  ctx.globalAlpha = 1; ctx.fillStyle = NIGHT; ctx.fillRect(0, 0, W, H);
-  // A faint grain of dots, so the dark is not flat.
-  ctx.fillStyle = bone(.025); for (let y = 110; y < H - 100; y += 36) for (let x = 56; x < W - 40; x += 36) ctx.fillRect(x, y, 2, 2);
-  // Each wipe is .7 s long and centred on the chapter's start.
-  let shown = chapterAt(t), wp = 0;
-  for (let i = 1; i < CH.length; i++) { const p = span(t, CH[i][0] - .35, CH[i][0] + .35); if (p > 0 && p < 1) wp = p; }
-  const local = t - CH[shown][0];
-  ctx.save();
-  if (shown !== 2) ctx.translate(0, shown === 0 ? 150 : 90);
-  if (shown === 0) scene1(local);
-  if (shown === 1) scene2(local, logo);
-  if (shown === 2) await scene3(local);
-  if (shown === 3) await scene4(local);
-  if (shown === 4) scene5(local, logo);
-  ctx.restore();
-  wipe(wp);
-  hud(t, logo);
-  return true;
-};
-window.ready = load('logo.png');
+window.ready = Promise.all([load('logo.png'), document.fonts.ready]).then(([logo]) => {
+  if (logo) upload('LOGO', logo);
+  upload('ATLAS', atlas()); upload('CARD', linkCard());
+});
+window.draw = draw; window.TOTAL = TOTAL; window.FPS = FPS;
 </script>
