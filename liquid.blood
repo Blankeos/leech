@@ -74,7 +74,7 @@ pub fn Liquid.draw(l: Liquid, mut sh: ui.Window, look: Look, w: f32, h: f32, sca
     let pw = (w * scale).to_u64()
     let ph = (h * scale).to_u64()
     let frame = shader.pack_frame(shader.frame_values(pw, ph, 0.0, scale, 0.0, 0.0, 1.0))
-    let params = shader.pack_params(l.shader.schema, look.values().view_of())
+    let params = shader.pack_params(l.shader.schema(), look.values().view_of())
     let texture = Gpu.draw(frame.view_of(), params.view_of(), pw, ph)
     texture != 0 && sh.bind_external(SLOT, .MetalTexture, texture, false)
 }

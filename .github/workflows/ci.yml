@@ -15,5 +15,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/install-blood
+      - run: blood pkg fetch
       - run: blood test
       - run: scripts/bundle.sh
