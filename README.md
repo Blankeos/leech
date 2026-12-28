@@ -52,7 +52,7 @@ macOS asks again after each update. If you would rather not allow it, [build it 
 
 ## Build it yourself
 
-You need macOS 15 or later on an Apple silicon Mac, the Xcode Command Line Tools, [Blood](https://github.com/anomalyco/blood) 0.0.25 and [just](https://github.com/casey/just).
+You need macOS 15 or later on an Apple silicon Mac, the Xcode Command Line Tools, [Blood](https://github.com/anomalyco/blood) 0.0.26 and [just](https://github.com/casey/just).
 
 ```sh
 just run      # from source

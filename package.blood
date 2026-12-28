@@ -2,7 +2,7 @@
 Package {
     name: "leech"
     version: "0.1.0"
-    toolchain: "0.0.25"
+    toolchain: "0.0.26"
     entry: "leech.main"
     ffi: Ffi {
         symbols: ["leech_*"]
